@@ -14,7 +14,7 @@ nav button.active { background: #2a2340; color: var(--text); }
 main { display: grid; grid-template-columns: minmax(240px, 340px) 1fr; min-height: 100vh; }
 body { display: grid; grid-template-columns: 200px 1fr; }
 #list { border-right: 1px solid var(--line); padding: 12px; overflow-y: auto; }
-body[data-view="status"] main, body[data-view="project"] main { grid-template-columns: 0 1fr; }
+body[data-view="status"] main, body[data-view="project"] main { grid-template-columns: 1fr; }  /* 一覧を隠すと詳細が最初の列に入るので、列は 1 つ */
 body[data-view="status"] #list, body[data-view="project"] #list { display: none; }
 #detail { padding: 20px; overflow-y: auto; min-width: 0; }
 .item { display: block; width: 100%; text-align: left; background: var(--panel); border: 1px solid var(--line);
