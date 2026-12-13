@@ -1,0 +1,41 @@
+#!/usr/bin/python3 -I
+"""build-ruka-vault-plugin：ruka_core の share.py・context.py を、プラグインの vendor に写す。
+
+  tools/build-ruka-vault-plugin            plugins/ruka-vault/server/vendor/ruka_core/ を作り直す
+  tools/build-ruka-vault-plugin --out DIR  DIR/ruka_core/ に作る（テスト用）
+
+Gen3 にはリポジトリが無いので、プラグインのフォルダだけで動くように写して入れる（標準ライブラリだけ）。
+"""
+import shutil
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+FILES = ("share.py", "context.py")
+INIT = '"""ruka-core の読むだけの部分の写し（tools/build-ruka-vault-plugin で作る。手で直さない）。"""\n'
+
+
+def build(vendor_root: Path) -> None:
+    dest = vendor_root / "ruka_core"
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    (dest / "__init__.py").write_text(INIT, encoding="utf-8")
+    for name in FILES:
+        shutil.copyfile(REPO / "ruka_core" / name, dest / name)
+
+
+def main(argv):
+    out = REPO / "plugins/ruka-vault/server/vendor"
+    if argv[:1] == ["--out"] and len(argv) == 2:
+        out = Path(argv[1])
+    elif argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    build(out)
+    print(f"写した：{out / 'ruka_core'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

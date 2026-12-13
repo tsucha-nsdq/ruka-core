@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "ruka-vault": {
+      "type": "stdio",
+      "command": "/usr/bin/python3",
+      "args": ["${PLUGIN_ROOT}/server/ruka_vault_mcp.py"],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

@@ -15,7 +15,10 @@ import time
 from pathlib import Path
 
 from .context import ROOT, scan_secrets
-from .evalcli import private_dir, write_private
+try:
+    from .evalcli import private_dir, write_private
+except ImportError:  # プラグインの vendor には無い（書き出しにだけ要る。読むだけの使い方では使わない）
+    private_dir = write_private = None
 
 HOME = Path.home()
 DEFAULT_ALLOW = ROOT / "share/ruka-core.allow"
