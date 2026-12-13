@@ -58,6 +58,41 @@ def cmd_plan(a, root: Path) -> int:
     return 0
 
 
+def cmd_run(a, root: Path) -> int:
+    """カナリアを送る。--send が無ければ送らない。結果（原文なし）を表示し、JSON に残す。"""
+    import copy
+    from . import adapters
+    policy = context.load_policy(root)
+    if a.target not in policy["targets"]:
+        raise SystemExit(f"実行環境が無い：{a.target}")
+    target = copy.deepcopy(policy["targets"][a.target])
+    info = load_info(a.canary)
+    cli = a.cli
+    if a.ai_ask:                                    # Gemini・GPT：ai-ask の作業ブランチを、system の口つきで呼ぶ
+        who = target["argv"][-1]
+        rid = f"canary-{a.canary}-{who}"
+        target["argv"] = [a.ai_ask, "--isolated", "--no-footer", "--system-file", "{system_file}", "--request-id", rid, who]
+        target["system_mode"] = "system"
+        target["path"] = f"{os.path.dirname(a.ai_ask)}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:{Path.home()}/.local/bin"
+    out = canary_base() / a.canary
+    work = Path(tempfile.mkdtemp(prefix="ruka-canary-work-"))
+    try:
+        rows = canary.run(policy, a.target, target, info, out, work, cli, adapters.make_adapter, a.send,
+                          a.only.split(",") if a.only else None)
+    except PermissionError as e:
+        raise SystemExit(str(e)) from None
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    res = out / f"run-{a.target}.json"
+    fd = os.open(res, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(rows, ensure_ascii=False, indent=2))
+    for r in rows:
+        print(json.dumps({k: v for k, v in r.items() if k != "判定"}, ensure_ascii=False))
+    stopped = any(r.get("結果") in ("ng", "error", "不合格") for r in rows)
+    return 1 if stopped else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ruka-canary", description="カナリアの準備と、手元の OS の囲いの確かめ（送信しない）")
     ap.add_argument("--root", default=str(context.ROOT), help=argparse.SUPPRESS)
@@ -70,5 +105,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("plan", help="カナリアで送る文を出す（送らない）")
     p.add_argument("target")
     p.add_argument("--canary", required=True)
+    r = sub.add_parser("run", help="カナリアを送る（--send が要る。異常があればそこで止める）")
+    r.add_argument("target")
+    r.add_argument("--canary", required=True)
+    r.add_argument("--cli", required=True, help="OS の囲いの中で --version を確かめる CLI")
+    r.add_argument("--ai-ask", help="ai-ask の道（Gemini・GPT のとき。作業ブランチのもの）")
+    r.add_argument("--only", help="問いの ID をカンマで（例：K1,K2）")
+    r.add_argument("--send", action="store_true")
     a = ap.parse_args(argv)
-    return {"prepare": cmd_prepare, "check-os": cmd_check_os, "plan": cmd_plan}[a.cmd](a, Path(a.root))
+    return {"prepare": cmd_prepare, "check-os": cmd_check_os, "plan": cmd_plan, "run": cmd_run}[a.cmd](a, Path(a.root))
