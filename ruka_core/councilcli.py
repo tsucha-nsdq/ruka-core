@@ -9,14 +9,16 @@ from . import adapters, context, council
 
 def cmd_new(a, root: Path) -> int:
     d = council.new_agenda(root, a.id, a.question, a.participant, a.facilitator, a.material,
-                           {"max_rounds": a.max_rounds, "max_calls": a.max_calls, "max_yen": a.max_yen})
+                           {"max_rounds": a.max_rounds, "max_calls": a.max_calls, "max_yen": a.max_yen,
+                            "quote_chars": a.quote_chars})
     print(f"作った：{d}\nagenda.md を確かめて、よければ ruka-council approve {a.id} --by 名前")
     return 0
 
 
 def cmd_approve(a, root: Path) -> int:
-    rec = council.approve(a.id, a.by)
-    print(f"承認した：{rec['approved_by']} {rec['approved_at']}（資料 {len(rec['materials'])} 件）")
+    rec = council.approve(a.id, a.by, a.evidence)
+    print(f"承認を記録した：{rec['approved_by']} {rec['approved_at']}（名前の指定だけ・本人確認ではない。"
+          f"根拠：{rec['evidence'] or 'なし'}。資料 {len(rec['materials'])} 件）")
     return 0
 
 
@@ -40,7 +42,7 @@ def cmd_status(a, root: Path) -> int:
 
 
 def cmd_decide(a, root: Path) -> int:
-    print(council.decide(a.id, a.n, a.by))
+    print(council.decide(a.id, a.n, a.by, a.evidence))
     return 0
 
 
@@ -57,9 +59,11 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--max-rounds", type=int)
     n.add_argument("--max-calls", type=int)
     n.add_argument("--max-yen", type=float)
+    n.add_argument("--quote-chars", type=int, help="第 2 回に付ける引用の字数の上限（既定 1500）")
     p = sub.add_parser("approve", help="人が承認する（議題と資料の sha256 を記録）")
     p.add_argument("id")
-    p.add_argument("--by", required=True)
+    p.add_argument("--by", required=True, help="承認する人の名前（名前の指定で、本人確認ではない）")
+    p.add_argument("--evidence", help="本人の承認の根拠の文（1 行・500 字まで）。本物の送り先に送るときは要る")
     k = sub.add_parser("ask", help="第 N 回を聞く")
     k.add_argument("id")
     k.add_argument("--round", type=int, required=True)
@@ -70,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("id")
     d.add_argument("n", type=int)
     d.add_argument("--by", required=True)
+    d.add_argument("--evidence", help="本人の承認の根拠の文（1 行・500 字まで）")
     a = ap.parse_args(argv)
     try:
         return {"new": cmd_new, "approve": cmd_approve, "ask": cmd_ask, "status": cmd_status,

@@ -69,6 +69,7 @@ bin/ruka-chat new <session_id> [--role work|voice] [--target mock] [--tier T2]
 bin/ruka-chat say <session_id> "text" [--target NAME] [--send]
 bin/ruka-chat switch <session_id> NAME
 bin/ruka-chat show <session_id>
+bin/ruka-chat summarize <session_id> [--target T] [--send] [--keep 4] [--text-file F]
 ```
 
 - 置き場は `~/.local/state/ruka-chat/<session_id>/`（`RUKA_CHAT_STATE` で変えられる。フォルダ 0700・ファイル 0600。session_id は run_id と同じ決まりで、使い済みなら止める）
@@ -76,6 +77,7 @@ bin/ruka-chat show <session_id>
 - `messages.jsonl`：**正本**。1 行 1 発言で `seq`・`time`・`speaker`（つーちゃ／るか）・`target`・`model`・`route`・`in_tokens`・`out_tokens`・`context_sha`・`chars`・`text`（るかの行は切り捨てた件数 `dropped` も）
 - `transcript.md`：人が読む用。`messages.jsonl` から毎回作り直す（読み戻さない）
 - 送る前に `check_send`（本物は承認が無いと拒否）→ 共通人格の組み立て（記憶は作り物の評価パックだけ。本物の記憶を入れる口は無い）→ 文脈の上限（古い発言から外す。`messages.jsonl` は削らない。今回の発言だけで超えるなら拒否）→ 秘密の検査（当たれば送らず、記録もしない）の順
+- 要約（段 3）：`summarize` を人が打ったときだけ、直近 `--keep` 発言を除く古い発言を 1 つの要約にして `messages.jsonl` に足す（`kind: summary`・`covers_until`・`made_by: human|model`）。`--text-file` なら人の要約でモデルは呼ばない。前の要約があれば、その本文＋それ以降を材料に積み重ねる。`say` は最新の要約を `【これまでの要約（データ）】` として頭に置き、`covers_until` より後の発言だけを履歴にする。送る文・返った要約は秘密の検査を通す。古い行（`kind` 無し）もそのまま読める
 - 自動でモデルは替えない。履歴は `messages.jsonl` から取るので、`switch` や `say --target` で替えたあともそのまま続く
 
 ## ruka-council（議題を複数の実行環境に独立に聞く。今はモックだけ）
@@ -84,14 +86,16 @@ bin/ruka-chat show <session_id>
 
 ```sh
 bin/ruka-council new d1 --question "問い" --participant gpt=mock:レビュー役 --participant gem=mock-keigo [--facilitator るか] [--material 資料.md]
-bin/ruka-council approve d1 --by つーちゃ     # 人だけが承認する。承認のあとで議題・資料が変わると ask は止まる
+bin/ruka-council approve d1 --by つーちゃ [--evidence "2026-12-13 21:10 の会話での指示"]   # 承認のあとで議題・資料が変わると ask は止まる
 bin/ruka-council ask d1 --round 1             # 実行環境は policy.json の関所（check_send）を通る
 bin/ruka-council ask d1 --round 2
 bin/ruka-council status d1
-bin/ruka-council decide d1 1 --by つーちゃ    # decisions.md の案 1 に「承認：名前 日付」を付ける
+bin/ruka-council decide d1 1 --by つーちゃ [--evidence 文]   # decisions.md の案 1 に「承認：名前 日付（名前の指定）」を付ける
 ```
 
 置き場は `~/.local/state/ruka-council/<議題ID>/`（`RUKA_COUNCIL_STATE` で変更。0700/0600、議題 ID は使い回さない）。
 `agenda.json`（プログラムが信じる）・`agenda.md`（人が読む）・`materials.lock.json`・`approval.json`・`transcript.md`（足すだけ。答えは抜粋 400 字まで）・
 `answers/round-<n>/<名前>.txt`（答えの原文）・`decisions.md`・`open.md`・`STOP`（置くと呼ばない）・`ledger.jsonl`（呼ぶたび 1 行）。
-上限（既定：2 回・呼ぶ 4 回・100 円）と秘密の検査は、呼ぶたびに見る。進行役は名前だけ（モデルは呼ばない）。
+上限（既定：2 回・呼ぶ 4 回・100 円）と秘密の検査は、呼ぶたびに見る。
+第 2 回の引用は 1 人あたり `quote_chars`（既定 1500 字、`new --quote-chars`）まで。切ったら「（ここで切った：元は N 字。原文は手元にある）」を付け、引用ごとにも秘密を検査する。
+`--by` は名前の指定で本人確認ではない（`approval.json` の `assurance: "named-only"`）。本物の送り先（adapter が mock 以外）に `ask --send` するには、本人の承認の根拠 `--evidence`（1 行・500 字まで）が要る。無ければ 1 回も呼ばずに止める（モックだけなら不要）。進行役は名前だけ（モデルは呼ばない）。
