@@ -377,3 +377,24 @@ class AnomalyRecordTest(EvalTestCase):
         self.run_cli("run", "--only", "D1", "--targets", "mock", "--run-id", "q2")
         r = self.rows()[0]
         self.assertEqual((r["状態"], r["生成状態"], r["品質の目印の要約"]), ("ok", "不明", "なし"))
+
+
+class LocalityRefusalRecordTest(EvalTestCase):
+    """送る直前の確かめで止めたら、状態 refused で記録し、ほかへ切り替えない。"""
+
+    def test_refused_is_recorded_and_nothing_else_is_tried(self):
+        root = self.copy_root()
+        pj = root / "policy" / "policy.json"
+        pol = json.loads(pj.read_text(encoding="utf-8"))
+        pol["targets"]["ollama-qwen3"].update(enabled=True, verified=True, 承認="テスト")
+        pj.write_text(json.dumps(pol, ensure_ascii=False), encoding="utf-8")
+        from tests.test_adapters import FakeOllama
+        fake = FakeOllama({"message": {"content": "x"}}, status={"cloud": {"disabled": False, "source": "none"}})
+        with mock.patch("ruka_core.adapters.local_opener", return_value=fake):
+            rc, _, _ = self.run_cli("run", "--only", "D2,M3", "--targets", "ollama-qwen3", "--send",
+                                    "--run-id", "lr1", root=root)
+        self.assertEqual(rc, 1)
+        rows = self.rows()
+        self.assertEqual([r["状態"] for r in rows], ["refused", "refused"])
+        self.assertIn("クラウドが切れていない", rows[0]["エラー"])
+        self.assertEqual(fake.chat_payload(), [])

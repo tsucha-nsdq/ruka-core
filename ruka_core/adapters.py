@@ -243,7 +243,8 @@ def read_ai_ask_usage(who: str, state: Path | None = None) -> dict | None:
 
 OLLAMA_PORT = 11434
 OLLAMA_PATH = "/api/chat"
-OLLAMA_INFO_PATHS = ("/api/version", "/api/tags")     # 読むだけ（モデルの ID と版を確かめる）
+OLLAMA_INFO_PATHS = ("/api/version", "/api/tags", "/api/status")   # 読むだけ（版・モデルの ID・クラウドの状態）
+CLOUD_SOURCES = ("env", "config", "both")          # cloud.disabled が true のときに来るはずの値
 # Ollama には、名前で「クラウドで動かす」モデルがある（手元から外へ送られる）。名前で断る
 CLOUD_MODEL = re.compile(r"(^|[-:/])cloud($|[-:])", re.I)
 
@@ -384,26 +385,67 @@ class OllamaAdapter:
         self._info: dict | None = None
 
     def _get(self, path: str) -> dict:
+        """読むだけの道を 1 つ読む。時間切れ・通信のエラー・壊れた JSON・形の違いは NotApproved（送らない）。"""
         url = check_local_url(self.base + path, OLLAMA_INFO_PATHS)
-        with local_opener().open(urllib.request.Request(url), timeout=30) as res:
-            return json.loads(res.read().decode("utf-8"))
+        try:
+            with local_opener().open(urllib.request.Request(url), timeout=10) as res:
+                data = json.loads(res.read().decode("utf-8"))
+        except (NotApproved, AssertionError):       # AssertionError はテストの止め具（本物に届かせない）なのでそのまま
+            raise
+        except Exception as e:                      # 時間切れ・URLError・JSON の壊れ・文字化け など全部
+            raise NotApproved(f"{path} を確かめられない（{type(e).__name__}）。送らない") from None
+        if not isinstance(data, dict):
+            raise NotApproved(f"{path} の答えの形が分からない（{type(data).__name__}）。送らない")
+        return data
+
+    def check_locality(self) -> dict:
+        """問いを送る直前の確かめ（毎回）。1 つでも確かめられなければ NotApproved（送らない）。
+
+        - /api/status の cloud.disabled が厳密に true（真偽値）で、source が env・config・both のどれか
+        - /api/tags で、そのモデルが手元にあり（大きさがある・クラウドの印が無い）、ID が承認したものと同じ
+        これは Ollama の設定の確かめで、ネットワークの通信そのものを止めることを保証するものではない。
+        """
+        status = self._get("/api/status")
+        cloud = status.get("cloud")
+        if not isinstance(cloud, dict) or "disabled" not in cloud or "source" not in cloud:
+            raise NotApproved("/api/status に cloud.disabled・cloud.source が無い。送らない")
+        if cloud["disabled"] is not True:
+            raise NotApproved(f"Ollama のクラウドが切れていない（cloud.disabled={cloud['disabled']!r}）。送らない")
+        if cloud["source"] not in CLOUD_SOURCES:
+            raise NotApproved(f"cloud.source が分からない（{cloud['source']!r}）。送らない")
+        version = self._get("/api/version").get("version")
+        if not isinstance(version, str) or not version:
+            raise NotApproved("/api/version に版が無い。送らない")
+        models = self._get("/api/tags").get("models")
+        if not isinstance(models, list):
+            raise NotApproved("/api/tags に models の一覧が無い。送らない")
+        entry = next((m for m in models if isinstance(m, dict)
+                      and (m.get("name") == self.model or m.get("model") == self.model)), None)
+        if entry is None:
+            raise NotApproved(f"モデルが手元に無い（{self.model}）。送らない")
+        if entry.get("remote_host") or entry.get("remote_model"):
+            raise NotApproved(f"クラウドのモデル（{self.model}）。送らない")
+        if not isinstance(entry.get("size"), int) or entry["size"] <= 0:
+            raise NotApproved(f"モデルの大きさが分からない＝手元の重みか確かめられない（{self.model}）。送らない")
+        digest = entry.get("digest")
+        if not isinstance(digest, str) or not digest:
+            raise NotApproved(f"モデルの ID が分からない（{self.model}）。送らない")
+        mid = digest.split(":")[-1][:12]
+        if self.model_id and mid != self.model_id:
+            raise NotApproved(f"モデルの ID が承認したときと違う（承認 {self.model_id}・今 {mid}）。送らない")
+        checked = {"cloud.disabled": True, "cloud.source": cloud["source"], "モデルID": mid,
+                   "手元のモデル": True, "確かめた時刻": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "注": "Ollama の設定の確かめ。通信の遮断の保証ではない"}
+        return {"モデルID": mid, "実行環境の版": f"Ollama {version}",
+                "ローカル性の確認": json.dumps(checked, ensure_ascii=False, sort_keys=True)}
 
     def describe(self) -> dict:
-        """Ollama の版と、モデルの ID を読む。承認した ID と違えば送らない。"""
-        if self._info is None:
-            version = self._get("/api/version").get("version", "?")
-            digest = next((m.get("digest", "") for m in self._get("/api/tags").get("models", [])
-                           if m.get("name") == self.model or m.get("model") == self.model), "")
-            if not digest:
-                raise NotApproved(f"モデルが手元に無い（{self.model}）")
-            mid = digest.split(":")[-1][:12]
-            if self.model_id and mid != self.model_id:
-                raise NotApproved(f"モデルの ID が承認したときと違う（承認 {self.model_id}・今 {mid}）。送らない")
-            self._info = {"モデルID": mid, "実行環境の版": f"Ollama {version}"}
-        return dict(self._info)
+        """（互換のため）今のモデルの ID と版。中身は check_locality と同じ確かめ。"""
+        return {k: v for k, v in self.check_locality().items() if k in ("モデルID", "実行環境の版")}
 
     def _meta(self) -> dict:
-        return dict(self.describe(), **{"生成の設定": json.dumps(self.options, ensure_ascii=False, sort_keys=True)})
+        # 毎回の推論の直前に確かめる（前の結果を使い回さない）
+        return dict(self.check_locality(), **{"生成の設定": json.dumps(self.options, ensure_ascii=False, sort_keys=True)})
 
     def ask(self, system: str, user: str) -> Reply:
         meta = self._meta()

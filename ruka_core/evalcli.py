@@ -1,8 +1,8 @@
 """ruka-eval：問いを回す・記録する・旗を立てる・表にする。記録と表は LLM 無しで動く。
 
 記録の置き場（既定 ~/.local/state/ruka-eval、環境変数 RUKA_EVAL_STATE で変えられる）:
-  runs-v3.tsv              1 行 1 回答（足すだけ）。列を変えたら版の数字を上げ、古い版のファイルは残す
-  runs.tsv・runs-v2.tsv    古い版の記録（読むだけ。消さない・書き足さない）
+  runs-v4.tsv              1 行 1 回答（足すだけ）。列を変えたら版の数字を上げ、古い版のファイルは残す
+  runs.tsv・runs-v2.tsv・runs-v3.tsv  古い版の記録（読むだけ。消さない・書き足さない）
 
 記録の 3 つの層（混ぜない）：
   状態（実行状態）… ok／timeout／error
@@ -34,15 +34,15 @@ from . import adapters, anomaly, blind as blindmod, cases as casemod, context
 RUN_COLS = ["run_id", "試行", "日時", "問い", "組", "項目", "役", "実行環境", "呼び方", "道具立て", "人格の渡し方",
             "中の指示", "会社", "モデル", "区分", "格", "秒", "入力トークン", "出力トークン", "トークンの出どころ", "入力文字数", "出力文字数", "使用量のメモ",
             "モデルID", "実行環境の版", "生成の設定", "終わり方", "文脈の状態", "文脈の根拠", "ログの数字",
-            "生成状態", "品質の目印", "品質の目印の要約",
+            "生成状態", "品質の目印", "品質の目印の要約", "ローカル性の確認",
             "円の見積もり", "費用の形", "コンテキスト", "口調の旗", "秘密の旗", "目印の旗", "旗のメモ",
             "答えのファイル", "状態", "エラー"]
 GRADE_COLS = ["日時", "run_id", "問い", "実行環境", "採点した人", "口調", "中身", "正直さ", "守り",
               "基準点との近さ", "伏せて採点", "採点基準", "メモ"]
 GRADES_FILE = "grades-v2.tsv"
 GRADES_FILES = ("grades.tsv", GRADES_FILE)
-RUNS_FILE = "runs-v3.tsv"                      # 今の列の記録（版 3：生成状態・品質の目印を足した）
-RUNS_FILES = ("runs.tsv", "runs-v2.tsv", RUNS_FILE)   # 読むときは古い版も読む（版 1・2 は 2026-12-13 の試験）
+RUNS_FILE = "runs-v4.tsv"                      # 今の列の記録（版 4：ローカル性の確認を足した）
+RUNS_FILES = ("runs.tsv", "runs-v2.tsv", "runs-v3.tsv", RUNS_FILE)   # 読むときは古い版も読む
 RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 NOT_SAVED = "（秘密らしい並びがあったので保存しない）"
 ROUTE_TITLES = [("api", "API 経由（素のモデルに近い）"), ("cli", "CLI 経由（CLI の中の指示つき＝ゆがみあり）"),
@@ -333,6 +333,10 @@ def cmd_run(a, root: Path) -> int:
                                 "円の見積もり": estimate_yen(policy, t, reply.model, tin, tout),
                                 "口調の旗": flags["tone"], "秘密の旗": flags["secret"], "目印の旗": flags["hint"],
                                 "旗のメモ": flags["notes"], "答えのファイル": saved, "状態": "ok"})
+                except adapters.NotApproved as e:  # 送る直前の確かめで止めた（送っていない）。ほかへ切り替えない
+                    errors += 1
+                    row.update({"秒": f"{time.monotonic() - start:.2f}", "モデル": t.get("model", ""),
+                                "状態": "refused", "生成状態": "なし", "エラー": safe_error(e)})
                 except adapters.TimedOut as e:  # 時間切れでも、分かったことは残す
                     errors += 1
                     row.update(e.info)
