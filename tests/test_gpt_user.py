@@ -22,7 +22,8 @@ def run_ec(payload, rc=0, answer="こんにちは", log="tokens used\n1,234\n"):
         seen.update(argv=argv, kw=kw)
         if rc == 0:
             out = argv[argv.index("-o") + 1]
-            open(out, "w", encoding="utf-8").write(answer)
+            with open(out, "w", encoding="utf-8") as f:      # 閉じてから返す（閉じ忘れで中身が空に見えることがあった）
+                f.write(answer)
         return subprocess.CompletedProcess(argv, rc, log, "")
 
     out = io.StringIO()
