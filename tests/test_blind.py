@@ -127,3 +127,33 @@ class BaselineRankingTest(BlindTestCase):
         ranked = [l for l in sec.splitlines() if l[:2] in ("1.", "2.", "3.")]
         self.assertFalse(any(" mock：" in l for l in ranked))
         self.assertIn("（基準点・並びに入れない）mock", sec)
+
+
+class BlindMultiRunTest(UnblindTest):
+    """実行環境ごとに分けて回した複数の回を、まとめて伏せる。"""
+
+    def setUp(self):
+        super().setUp()
+        rc, _, _ = self.run_cli("run", "--only", "D2,M3,A1", "--targets", "mock-keigo2", "--run-id", "b2", root=self.root)
+        self.assertEqual(rc, 0)
+
+    def test_two_runs_blinded_together_and_unblind_keeps_each_run_id(self):
+        # b1 にも mock-keigo2 がいるので、b2 と合わせると同じ問い・実行環境が 2 つ → 止める
+        with self.assertRaises(SystemExit):
+            self.run_cli("blind", "b1,b2", "--seed", "5", root=self.root)
+        rc, _, _ = self.run_cli("run", "--only", "D2,M3,A1", "--targets", "mock", "--run-id", "b3", root=self.root)
+        self.assertEqual(rc, 0)
+        rc, _, _ = self.run_cli("blind", "b2,b3", "--seed", "5", root=self.root)
+        self.assertEqual(rc, 0)
+        d = next(p for p in (self.state / "b2-set2").iterdir() if p.name.startswith("blind-"))
+        key = json.loads((d / "key.json").read_text(encoding="utf-8"))
+        self.assertEqual({v["run_id"] for v in key["対応"]["D2"].values()}, {"b2", "b3"})
+        lab = next(l for l, v in key["対応"]["D2"].items() if v["実行環境"] == "mock-keigo2")
+        self.fill(d, {("D2", lab): ["1", "1", "", "", "遠い", ""]})
+        rc, _, _ = self.run_cli("unblind", str(d), "--by", "つーちゃ", root=self.root)
+        self.assertEqual(rc, 0)
+        self.assertEqual([r["run_id"] for r in evalcli.read_grades()], ["b2"])
+
+    def test_missing_run_id_refused(self):
+        with self.assertRaises(SystemExit):
+            self.run_cli("blind", "b1,nope", root=self.root)
