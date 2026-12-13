@@ -146,12 +146,17 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS) -> di
         return d
 
     def council(t: str) -> list:
-        secs = dict(split_sections(t, 2))
-        name = next((n for n in COUNCIL_HEADS if n in secs), None)     # 決めごと、無ければ進行役
-        if not name:
+        secs = split_sections(t, 2)
+        # 見出しは「決めごと（日時・承認…）」「進行役（るか）のまとめ」のように後ろに続きが付くので、頭で合わせる
+        pick = None
+        for want in COUNCIL_HEADS:                                     # 決めごと、無ければ進行役
+            pick = next(((n, body) for n, body in secs if n.startswith(want)), None)
+            if pick:
+                break
+        if not pick:
             return []
         head = _table_head(t)
-        return [(name, (f"（表の頭）\n{head}\n\n" if head else "") + secs[name])]
+        return [(pick[0], (f"（表の頭）\n{head}\n\n" if head else "") + pick[1])]
 
     ov = load(OVERVIEW, lambda t: [("", t.strip())])
     dec = load(DECISIONS, lambda t: list(reversed(split_sections(t, 3))))
