@@ -1,4 +1,5 @@
 """段 E の導入の前の条件：Cookie の道・Unix ソケット・端末の期限・policy の重ねの範囲・ログに秘密を残さない。
+import unittest
 モック・一時フォルダ（mkdtemp、0700）だけ。本物のモデル・外への通信は呼ばない。
 
   .venv-console/bin/python -m unittest discover -s console/tests -t .
@@ -368,3 +369,32 @@ class UdsServerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UdsForwardedHostTest(unittest.TestCase):
+    """tailscale serve が Unix ソケットへつなぐと Host は localhost、本当の名前は X-Forwarded-Host に入る。"""
+
+    def setUp(self):
+        from unittest import mock
+        self.env = mock.patch.dict("os.environ", {"RUKA_CONSOLE_ORIGIN": "https://console.example.ts.net:8444"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def req(self, host, xfh=None):
+        from starlette.requests import Request
+        h = [(b"host", host.encode())]
+        if xfh is not None:
+            h.append((b"x-forwarded-host", xfh.encode()))
+        return Request({"type": "http", "method": "GET", "path": "/", "headers": h, "query_string": b""})
+
+    def test_localhost_needs_uds_flag_and_exact_forwarded_host(self):
+        import os
+        from unittest import mock
+        from console import app as A
+        self.assertFalse(A._host_ok(self.req("localhost", "console.example.ts.net:8444")))   # ソケットでないときは通さない
+        with mock.patch.dict("os.environ", {"RUKA_CONSOLE_UDS": "1"}):
+            self.assertTrue(A._host_ok(self.req("localhost", "console.example.ts.net:8444")))
+            self.assertFalse(A._host_ok(self.req("localhost", "evil.example:8444")))
+            self.assertFalse(A._host_ok(self.req("localhost")))
+            self.assertFalse(A._host_ok(self.req("127.0.0.1:7790", "console.example.ts.net:8444")))
+            self.assertTrue(A._host_ok(self.req("console.example.ts.net:8444")))
