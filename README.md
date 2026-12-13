@@ -77,3 +77,21 @@ bin/ruka-chat show <session_id>
 - `transcript.md`：人が読む用。`messages.jsonl` から毎回作り直す（読み戻さない）
 - 送る前に `check_send`（本物は承認が無いと拒否）→ 共通人格の組み立て（記憶は作り物の評価パックだけ。本物の記憶を入れる口は無い）→ 文脈の上限（古い発言から外す。`messages.jsonl` は削らない。今回の発言だけで超えるなら拒否）→ 秘密の検査（当たれば送らず、記録もしない）の順
 - 自動でモデルは替えない。履歴は `messages.jsonl` から取るので、`switch` や `say --target` で替えたあともそのまま続く
+
+## ruka-council（議題を複数の実行環境に独立に聞く。今はモックだけ）
+
+同じ議題を、第 1 回は独立に、第 2 回は「ほかの人の前の回の答え」を**データ（引用）**として付けて聞き直す。議会は文章のファイルを作るだけで、コードの変更・コマンドの実行はしない。
+
+```sh
+bin/ruka-council new d1 --question "問い" --participant gpt=mock:レビュー役 --participant gem=mock-keigo [--facilitator るか] [--material 資料.md]
+bin/ruka-council approve d1 --by つーちゃ     # 人だけが承認する。承認のあとで議題・資料が変わると ask は止まる
+bin/ruka-council ask d1 --round 1             # 実行環境は policy.json の関所（check_send）を通る
+bin/ruka-council ask d1 --round 2
+bin/ruka-council status d1
+bin/ruka-council decide d1 1 --by つーちゃ    # decisions.md の案 1 に「承認：名前 日付」を付ける
+```
+
+置き場は `~/.local/state/ruka-council/<議題ID>/`（`RUKA_COUNCIL_STATE` で変更。0700/0600、議題 ID は使い回さない）。
+`agenda.json`（プログラムが信じる）・`agenda.md`（人が読む）・`materials.lock.json`・`approval.json`・`transcript.md`（足すだけ。答えは抜粋 400 字まで）・
+`answers/round-<n>/<名前>.txt`（答えの原文）・`decisions.md`・`open.md`・`STOP`（置くと呼ばない）・`ledger.jsonl`（呼ぶたび 1 行）。
+上限（既定：2 回・呼ぶ 4 回・100 円）と秘密の検査は、呼ぶたびに見る。進行役は名前だけ（モデルは呼ばない）。
