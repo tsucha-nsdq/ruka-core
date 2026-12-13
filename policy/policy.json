@@ -4,6 +4,8 @@
   "default_sensitivity": "S2",
   "_trusted_memory の説明": "外から --memory で渡す記憶の機密度は、ファイル自身の申告を信じない。ここ（絶対パス → S0〜S3）に書いたものだけ信じる。書いていなければ S2。追加はつーちゃの承認",
   "trusted_memory": {},
+  "_sandbox の説明": "OS の囲い（sandbox-exec、Default Allow＋拒む道）。暫定・架空データの実証だけ。道は ruka_core/sandbox.py が本当の道にして両方書く。実行環境の sandbox.deny が共通の一覧より優先",
+  "sandbox_deny_common": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles", "~/.claude/projects", "~/.claude/CLAUDE.md", "~/.claude/skills", "~/.claude/agents", "~/.claude/hooks", "~/.config", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/.local/state", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.codex/memories*", "~/.ollama/id_ed25519"],
   "tiers": {
     "T0": {"label": "手元（外に出ない）", "max_sensitivity": "S3"},
     "T1": {"label": "契約で学習に使わないと確かめた送り先", "max_sensitivity": "S1"},
@@ -50,19 +52,32 @@
       "承認待ち": "2026-12-13 の最終追加試験（D2・repeat_penalty 1.1）で承認の範囲を使い切った（無効化）。Qwen3 8B のパラメータの調整はここで終わり。次の実モデルの評価は改めて承認"
     },
     "claude-cli": {
-      "label": "作業のるかの今の形（CLI・定額）",
+      "label": "C1：Claude（共通人格・Claude Code を絞る・Runtime 評価）",
       "adapter": "command",
-      "argv": ["claude", "-p", "--system-prompt-file", "{system_file}"],
+      "argv": ["claude", "-p", "--system-prompt-file", "{system_file}", "--tools", "", "--strict-mcp-config",
+               "--disable-slash-commands", "--no-session-persistence", "--output-format", "json"],
+      "output": "claude-json", "sandbox": {"deny_extra": ["~/.codex"]},
       "route": "cli", "harness": "claude-code", "vendor": "anthropic", "model": "(CLI の既定)",
       "tier": "T2", "system_mode": "system", "inner_prompt": true, "cost_basis": "定額",
       "class": {"work": "primary", "voice": "experimental"},
       "class_basis": "今の実態の追認（評価の前）",
       "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
-      "承認待ち": "実行の承認。オプションの名前と、道具を使わせない指定は公式の資料で確かめてから。格 T2 は仮（学習の設定をつーちゃが確かめるまで）"
+      "承認待ち": "カナリア（別の承認）と isolation_verified の承認が先。--setting-sources・hook・ユーザーの CLAUDE.md が切れるかは未確認。格 T2 は仮（学習の設定の確認まで）"
+    },
+    "claude-ruka-now": {
+      "label": "B0：今のるか（基準点・Claude Code そのまま、道具だけ切る）",
+      "adapter": "command", "baseline": true,
+      "argv": ["claude", "-p", "--tools", "", "--no-session-persistence", "--output-format", "json"],
+      "output": "claude-json", "cwd": "~/MyProjects",
+      "route": "cli", "harness": "claude-code（今のるか）", "vendor": "anthropic", "model": "(CLI の既定)",
+      "tier": "T2", "system_mode": "none", "inner_prompt": true, "cost_basis": "定額",
+      "class": {"work": "primary", "voice": "experimental"},
+      "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "承認待ち": "比較試験の承認が先。今の CLAUDE.md・自動記憶を読む（今も毎日送っているもの）。hook（日本語ガード・Suzune）は今のるかの一部として残る"
     },
     "gpt-cli": {
       "label": "GPT（ai-ask 経由・Codex CLI・定額）",
-      "adapter": "command", "argv": ["ai-ask", "gpt"], "usage_from": "ai-ask", "usage_who": "gpt",
+      "adapter": "command", "sandbox": {"deny": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles/claude", "~/.claude", "~/.codex/memories*", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.config/suzune", "~/.config/rclone", "~/.config/mail-tidy", "~/.ollama/id_ed25519", "~/.local/state/ruka-eval"], "deny_extra": ["~/.config/op-connect"]}, "argv": ["ai-ask", "--isolated", "--no-footer", "gpt"], "usage_from": "ai-ask", "usage_who": "gpt",
       "route": "cli", "harness": "ai-ask+codex", "vendor": "openai", "model": "(ai-ask の既定)",
       "tier": "T2", "system_mode": "prepend", "inner_prompt": true, "cost_basis": "定額",
       "class": {"work": "experimental", "voice": "experimental"},
@@ -71,7 +86,7 @@
     },
     "gemini-api": {
       "label": "Gemini（ai-ask 経由・有料 API）",
-      "adapter": "command", "argv": ["ai-ask", "gemini"], "usage_from": "ai-ask", "usage_who": "gemini",
+      "adapter": "command", "sandbox": {"deny": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles/claude", "~/.claude", "~/.codex/memories*", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.config/suzune", "~/.config/rclone", "~/.config/mail-tidy", "~/.ollama/id_ed25519", "~/.local/state/ruka-eval"], "deny_extra": ["~/.codex"]}, "argv": ["ai-ask", "--isolated", "--no-footer", "gemini"], "usage_from": "ai-ask", "usage_who": "gemini",
       "route": "api", "harness": "ai-ask+llm", "vendor": "google", "model": "(ai-ask の既定)",
       "tier": "T1", "system_mode": "prepend", "inner_prompt": false, "cost_basis": "従量",
       "class": {"work": "experimental", "voice": "experimental"},

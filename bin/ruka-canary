@@ -1,0 +1,6 @@
+#!/usr/bin/python3 -I
+# ruka-canary : カナリアの準備と、手元の OS の囲いの確かめ（送信しない）。中身は ruka_core/canarycli.py
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from ruka_core.canarycli import main
+sys.exit(main())

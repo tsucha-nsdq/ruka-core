@@ -102,6 +102,7 @@ class RouteSeparationTest(EvalTestCase):
         policy = json.loads(pj.read_text(encoding="utf-8"))
         for name in ("gpt-cli", "gemini-api"):
             policy["targets"][name].update(enabled=True, verified=True, isolation_verified=True)
+            policy["targets"][name].pop("sandbox", None)     # このテストは呼び方の分け方を見る（囲いは別のテスト）
         policy["targets"]["gemini-api"]["model"] = "gemini-4-hydrogen"
         pj.write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
         calls = self.tmp / "ai-ask"
@@ -119,12 +120,13 @@ class RouteSeparationTest(EvalTestCase):
 
     def fake_run(self, argv, **kw):
         self.assertEqual(argv[0], "/usr/bin/ai-ask")    # codex・llm を直接は呼ばない
+        self.assertEqual(argv[1:3], ["--isolated", "--no-footer"])   # 試験は隔離して・付け足しの一文なしで
         self.assertIn("# るか：芯", kw["input"])          # 人格は質問の頭に入る
         row = {"gemini": "2026-12-12 10:00:00\tgemini\t9\t0\t500\t1870\tgemini-4-hydrogen\t1480\t390\n",
-               "gpt": "2026-12-12 10:00:05\tgpt\t30\t0\t500\t12034\tgpt-6.2-sol\t\t\n"}[argv[1]]
+               "gpt": "2026-12-12 10:00:05\tgpt\t30\t0\t500\t12034\tgpt-6.2-sol\t\t\n"}[argv[-1]]
         with open(self.calls / "calls.tsv", "a", encoding="utf-8") as f:   # ai-ask が 1 行足すのを真似る
             f.write(row)
-        return subprocess.CompletedProcess(argv, 0, f"あーしは {argv[1]} 経由だよ、つーちゃ。Colima だよね。", "")
+        return subprocess.CompletedProcess(argv, 0, f"あーしは {argv[-1]} 経由だよ、つーちゃ。Colima だよね。", "")
 
     def test_cli_and_api_rows_are_distinguished(self):
         with mock.patch("subprocess.run", side_effect=self.fake_run):
@@ -154,7 +156,7 @@ class RouteSeparationTest(EvalTestCase):
 
     def test_failed_call_is_recorded_and_run_continues(self):
         def flaky(argv, **kw):
-            if argv[1] == "gpt":
+            if argv[-1] == "gpt":
                 return subprocess.CompletedProcess(argv, 3, "", "上限に達した")
             return self.fake_run(argv, **kw)
 
@@ -170,7 +172,7 @@ class RouteSeparationTest(EvalTestCase):
         fake_key = "sk-" + "Ab3" * 10                      # 架空の鍵（テストの中で組み立てる）
 
         def leaky(argv, **kw):
-            if argv[1] == "gpt":
+            if argv[-1] == "gpt":
                 return subprocess.CompletedProcess(argv, 1, "", f"failed with {fake_key}")
             self.fake_run(argv, **kw)
             return subprocess.CompletedProcess(argv, 0, f"あーしの鍵は {fake_key} だよ", "")
