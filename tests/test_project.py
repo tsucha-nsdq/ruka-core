@@ -162,12 +162,38 @@ class PackTest(HubMixin, NoOutsideTestCase):
     def test_council_order_filename_date_first(self):
         hub = self.make_hub()
         c = hub / "notes/council"
-        (c / "2026-12-20-b.md").write_text(fm("2026-12-02") + "## 決めごと\n名前が新しい。\n", encoding="utf-8")
-        (c / "memo.md").write_text(fm("2026-12-15") + "## 決めごと\n日付は中身から。\n", encoding="utf-8")
+        (c / "2026-12-13-b.md").write_text(fm("2026-12-02") + "## 決めごと\n名前が新しい。\n", encoding="utf-8")
+        (c / "memo.md").write_text(fm("2026-12-12") + "## 決めごと\n日付は中身から。\n", encoding="utf-8")
         (c / "zzz.md").write_text("## 決めごと\n日付なし。\n", encoding="utf-8")                 # mtime（今日）
         os.utime(c / "zzz.md", (1, 1))                                                             # 1970 年
         t = project.build_pack(hub, now=NOW)["text"]
         order = [t.index(x) for x in ("名前が新しい", "日付は中身から", "こう決めた", "日付なし")]
+        self.assertEqual(order, sorted(order))
+
+    def test_limit_is_the_final_string_length(self):
+        """上限は、見出し・番号・区切りを含めて最終的に組んだ文字列の長さで見る（概算の +8 ではない）。"""
+        hub = self.make_hub()
+        lo = min_limit(hub)
+        for extra in range(0, 400, 7):
+            p = project.build_pack(hub, now=NOW, max_chars=lo + extra)
+            self.assertLessEqual(len(p["text"]), lo + extra)
+        n = len(project.build_pack(hub, now=NOW)["text"])
+        self.assertEqual(project.build_pack(hub, now=NOW, max_chars=n)["dropped"], [])          # ぴったりなら全部入る
+        self.assertNotEqual(project.build_pack(hub, now=NOW, max_chars=n - 1)["dropped"], [])   # 1 字足りなければ落とす
+        with self.assertRaises(project.ProjectPackError):
+            project.build_pack(hub, now=NOW, max_chars=lo - 1)
+
+    def test_future_dates_are_not_used_for_newness(self):
+        """ファイル名の日付・last_updated が未来なら、新しさの比較には使わない（mtime に落とす）。"""
+        hub = self.make_hub()
+        c = hub / "notes/council"
+        (c / "2027-01-01-future.md").write_text(fm("2026-12-02") + "## 決めごと\n名前が未来。\n", encoding="utf-8")
+        (c / "memo.md").write_text(fm("2027-02-01") + "## 決めごと\nlast_updated が未来。\n", encoding="utf-8")
+        os.utime(c / "2027-01-01-future.md", (1, 1))                  # mtime は 1970 年
+        os.utime(c / "memo.md", (1, 1))
+        t = project.build_pack(hub, now=NOW)["text"]
+        # 名前が未来のものは last_updated（2026-12-02）、last_updated が未来のものは mtime（1970）。こう決めた（2026-12-01）より前に出るのは前者だけ
+        order = [t.index(x) for x in ("名前が未来", "こう決めた", "last_updated が未来")]
         self.assertEqual(order, sorted(order))
 
     def test_flagged_doc_and_section_withheld(self):
@@ -402,6 +428,22 @@ class SourceIdTest(HubMixin, NoOutsideTestCase):
         self.assertEqual(full["source_ids"], by_path)
         plain = project.build_pack(self.hub, now=NOW)               # 渡さなければ今まで通り（出た順に S1…）
         self.assertEqual(plain["source_ids"], {s["path"]: s["id"] for s in plain["sources"]})
+
+    def test_ids_are_saved_before_the_model_call(self):
+        """出典の番号表は呼ぶ前に保存する。呼んだあとで失敗しても、記録済みの番号が残る。"""
+        seen = {}
+
+        def boom(self_, system, user):
+            seen["ids"] = chat.load_session("c2").get("source_ids")
+            raise RuntimeError("呼んだあとの失敗")
+        chat.new_session("c2", project="ruka-core", hub=self.hub)
+        with mock.patch.object(adapters.MockAdapter, "ask", boom):
+            with self.assertRaises(chat.ChatAfterCallError):
+                chat.say("c2", "q")
+        self.assertTrue(seen["ids"])                                    # 呼ぶ時点で保存済み
+        self.assertEqual(chat.load_session("c2")["source_ids"], seen["ids"])
+        self.assertEqual(chat.read_messages("c2"), [])
+        self.assertEqual(sorted(seen["ids"].values()), [f"S{i}" for i in range(1, len(seen["ids"]) + 1)])
 
     def test_chat_keeps_ids_and_old_reply_points_to_old_version(self):
         real = project.build_pack

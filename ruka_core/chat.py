@@ -251,6 +251,13 @@ def _say(session_id: str, text: str, target: str | None, send: bool, allow_drop:
     if hits:
         raise ChatError("秘密の値らしい並びがある（" + "・".join(hits) + "）。送らない・記録しない", "secret")
 
+    if pack and pack["source_ids"] != info.get("source_ids"):   # 出典の番号表は呼ぶ前に保存（あとで失敗しても、記録済みの番号が別の資料に振り直されない）
+        info["source_ids"] = pack["source_ids"]
+        try:
+            _write_json(session_dir(session_id) / "session.json", info)
+        except OSError as e:
+            raise ChatError(f"出典の番号表を保存できない：{type(e).__name__}。送らない")
+
     try:                                                        # ここから先はモデルを呼ぶ。失敗は「止めた」ではない
         return _ask_and_record(session_id, info, text, name, tgt, policy, system, user, ctx, pack, start,
                                all_msgs)

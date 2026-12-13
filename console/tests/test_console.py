@@ -43,7 +43,7 @@ class ConsoleTest(unittest.TestCase):
         council.new_agenda(console_app.REPO, "a2", "別の議題", ["x=mock"])
         (self.tmp / "console").mkdir()
         self.allow({"chats": ["c1"], "council": ["a1"]})
-        self.client = TestClient(console_app.app)
+        self.client = TestClient(console_app.app, base_url="http://127.0.0.1:8765")
 
     def allow(self, data):
         (self.tmp / "console" / "allow.json").write_text(json.dumps(data), encoding="utf-8")
@@ -347,10 +347,28 @@ class SayTest(unittest.TestCase):
 
     def test_origin_env(self):
         os.environ["RUKA_CONSOLE_ORIGIN"] = "https://console.example.ts.net"
-        self.assertEqual(self.post().status_code, 403)                                                       # Host と同じでも env が優先
-        self.assertEqual(self.post(headers={**SAY_H, "Origin": "https://console.example.ts.net"}).status_code, 200)
-        self.assertEqual(self.post(headers={**SAY_H, "Origin": "http://console.example.ts.net"}).status_code, 403)   # スキーム
-        self.assertEqual(self.post(headers={**SAY_H, "Origin": "https://console.example.ts.net:8443"}).status_code, 403)
+        base = "https://console.example.ts.net"
+        n = iter(range(100))
+        ok = lambda url, origin: self.client.post(      # noqa: E731
+            url + "/api/chats/pj/say", json={"text": "x", "key": f"key-orig-{next(n):04d}"},
+            headers={**SAY_H, "Origin": origin}).status_code
+        self.assertEqual(self.post().status_code, 403)                                                       # env が優先（Host も Origin も違う）
+        self.assertEqual(ok(base, base), 200)
+        self.assertEqual(ok(base, "http://console.example.ts.net"), 403)                                    # スキーム
+        self.assertEqual(ok(base, "https://console.example.ts.net:8443"), 403)
+        self.assertEqual(ok("http://127.0.0.1:8765", base), 403)                                            # Host が env のホストでない
+
+    def test_host_checked_on_get_too(self):
+        """DNS rebinding：GET でも Host を確かめる（資料・会話を読ませない）。healthz だけは対象外。"""
+        for path in ("/", "/api/chats", "/api/chats/pj", "/api/status", "/api/chats/pj/say/key-0001-aaaa", "/app.js"):
+            self.assertEqual(self.client.get("http://evil.example:8765" + path, headers=H).status_code, 403, path)
+            self.assertEqual(self.client.get("http://127.0.0.1.evil.example:8765" + path, headers=H).status_code, 403, path)
+            self.assertEqual(self.client.get("http://127.0.0.1" + path, headers=H).status_code, 403, path)      # ポート無し
+            self.assertNotEqual(self.client.get("http://localhost:8765" + path, headers=H).status_code, 403, path)
+        os.environ["RUKA_CONSOLE_ORIGIN"] = "https://console.example.ts.net"
+        self.assertEqual(self.client.get("http://127.0.0.1:8765/api/chats", headers=H).status_code, 403)
+        self.assertEqual(self.client.get("https://console.example.ts.net/api/chats", headers=H).status_code, 200)
+        self.assertEqual(self.client.get("http://evil.example/healthz").status_code, 200)
 
     # 書ける会話
     def test_not_allowed_or_no_project(self):
@@ -471,8 +489,9 @@ class SayTest(unittest.TestCase):
         f = chat.session_dir("pj") / "say-keys.jsonl"
         f.write_text("これは JSON ではない\n", encoding="utf-8")
         r = self.post()
-        self.assertEqual((r.status_code, r.json()["status"]), (503, "失敗"))
-        self.assertEqual(r.json()["message"], "台帳が壊れている。人が確かめる")
+        self.assertEqual((r.status_code, r.json()["status"]), (503, "不明"))               # 呼んだかどうか確かめられない＝不明
+        self.assertIn("台帳が壊れている", r.json()["message"])
+        self.assertNotIn("送り直す", r.json()["message"])                                  # 再送を促さない
         self.assertEqual(self.calls, [])
         self.assertEqual(f.read_text(encoding="utf-8"), "これは JSON ではない\n")           # 追記もしない
 
@@ -620,7 +639,89 @@ class InquiryTest(unittest.TestCase):
         self.assertEqual(self.inquire(sid="plain").status_code, 404)               # 台帳が無い
         d = chat.session_dir("pj") / "say-keys.jsonl"
         d.write_text("壊れている\n", encoding="utf-8")
-        self.assertEqual(self.inquire().status_code, 503)
+        g = self.inquire()
+        self.assertEqual((g.status_code, g.json()["status"]), (503, "不明"))        # 台帳が壊れた＝不明（失敗ではない）
+
+    def test_inquiry_no_record_vs_no_chat(self):
+        g = self.inquire()                                                         # 台帳が無い
+        self.assertEqual((g.status_code, g.json()["status"]), (404, "なし"))
+        self.assertIn("受付の記録が無い", g.json()["message"])
+        self.assertIn("可能性もある", g.json()["message"])
+        self.assertNotIn("呼んでいない", g.json()["message"])                       # 言い切らない
+        self.post()
+        g2 = self.inquire("key-9999-zzzz")                                         # 台帳はあるがこのキーの行が無い
+        self.assertEqual((g2.status_code, g2.json()["status"], g2.json()["message"]), (404, "なし", g.json()["message"]))
+        chat.new_session("gone", project="ruka-core", hub=self.tmp / "hub")
+        (self.tmp / "console" / "allow.json").write_text(json.dumps({"chats": ["pj", "gone"]}), encoding="utf-8")
+        shutil.rmtree(chat.session_dir("gone"))
+        g3 = self.inquire(sid="gone")                                              # 会話そのものが無い：文面を分ける
+        self.assertEqual((g3.status_code, g3.json()["status"]), (404, "会話なし"))
+        self.assertNotEqual(g3.json()["message"], g.json()["message"])
+
+    def test_unreadable_ledger_is_unknown(self):
+        self.post()
+        f = chat.session_dir("pj") / "say-keys.jsonl"
+        os.chmod(f, 0)
+        self.addCleanup(os.chmod, f, 0o600)
+        if os.access(f, os.R_OK):
+            self.skipTest("root で読めてしまう")
+        g = self.inquire()
+        self.assertEqual((g.status_code, g.json()["status"]), (503, "不明"))
+        r = self.post()
+        self.assertEqual((r.status_code, r.json()["status"]), (503, "不明"))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_concurrent_other_key_same_chat_is_409_and_model_once(self):
+        """同じ会話への並行の送信：処理中なら別のキーの送信は 409（受付を残さない・モデルを呼ばない）。"""
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow(self_, system, user):
+            self.calls.append(1)
+            started.set()
+            release.wait(10)
+            return adapters.Reply(self.reply, "mock-ruka", usage_note="モック")
+        out = []
+        with mock.patch.object(adapters.MockAdapter, "ask", slow):
+            t = threading.Thread(target=lambda: out.append(self.post()))
+            t.start()
+            self.assertTrue(started.wait(10))
+            r = self.post(body={"text": "別の質問", "key": "key-0002-bbbb"})
+            self.assertEqual((r.status_code, r.json()["status"]), (409, "処理中あり"))
+            self.assertIn("この会話で処理中の送信がある", r.json()["message"])
+            same = self.post()                                                     # 同じキーは今まで通り 202
+            self.assertEqual((same.status_code, same.json()["status"]), (202, "受付"))
+            release.set()
+            t.join(30)
+        self.assertEqual(out[0].status_code, 200)
+        self.assertEqual(len(self.calls), 1)                                       # モデルは 1 回
+        rows = [json.loads(x) for x in self.ledger().splitlines()]
+        self.assertEqual([x["key"] for x in rows], ["key-0001-aaaa", "key-0001-aaaa"])   # 断ったキーは台帳に残さない
+        self.assertEqual(self.post(body={"text": "別の質問", "key": "key-0002-bbbb"}).status_code, 200)   # 終われば送れる
+        self.assertEqual(len(self.calls), 2)
+
+    def test_resend_of_settled_key_adds_no_ledger_rows(self):
+        self.post()
+        before = self.ledger()
+        for _ in range(3):
+            self.assertEqual(self.post().status_code, 200)
+        self.assertEqual(self.ledger(), before)
+        unk = {"key": "key-0005-eeee", "sha256": hashlib.sha256("今どこ？".encode()).hexdigest(), "target": "mock",
+               "status": "受付", "seq": None, "time": time.time() - console_app.PENDING_SECONDS - 5}
+        with open(chat.session_dir("pj") / "say-keys.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(unk) + "\n")
+        for _ in range(3):
+            self.assertEqual(self.post(body={"text": "今どこ？", "key": "key-0005-eeee"}).status_code, 502)
+        keys = [json.loads(x)["status"] for x in self.ledger().splitlines() if "key-0005-eeee" in x]
+        self.assertEqual(keys, ["受付", "不明"])                                    # 状態が変わったときの 1 行だけ
+
+    def test_old_rows_without_target_skip_target_check(self):
+        old = {"key": "key-0006-ffff", "sha256": hashlib.sha256("今どこ？".encode()).hexdigest(), "status": "完了",
+               "seq": None, "time": time.time()}
+        (chat.session_dir("pj") / "say-keys.jsonl").write_text(json.dumps(old) + "\n", encoding="utf-8")
+        chat.switch("pj", "claude-cli")                                            # 送り先が変わっていても、古い行には target が無い
+        r = self.post(body={"text": "今どこ？", "key": "key-0006-ffff"})
+        self.assertNotEqual(r.status_code, 409)
 
     def test_inquiry_is_not_a_write_route(self):
         for r in console_app.app.routes:
@@ -673,6 +774,8 @@ class InquiryTest(unittest.TestCase):
     def test_mock_unknown_target_is_mock_only(self):
         t = chat.context.load_policy()["targets"]["mock-unknown"]
         self.assertEqual((t["adapter"], t["route"], t["mock_style"]), ("mock", "mock", "fail_after_call"))
+        self.assertEqual(t["label"], "試験用のモック（外に送らない）")
+        self.assertNotIn("project_ok", t)
         self.assertTrue(chat._is_mock(t))
 
     def test_reply_sources_are_the_versions_at_that_time(self):
@@ -714,6 +817,8 @@ DANGER = """# <script>window.__xss=1</script> 見出し
 
 1. 番号の一つ目
 2. 二つ目
+
+|表ではない行です
 
 | 列 | 値 |
 |---|---|
@@ -779,6 +884,7 @@ class PlaywrightXssTest(unittest.TestCase):
             self.assertIn(lit, out["text"])                                        # 文字としてそのまま見える
         self.assertGreaterEqual(out["bold"], 2)                                    # 小さな変換は効いている
         self.assertEqual((out["ul"], out["ol"], out["table"], out["codeblock"], out["cite"]), (2, 2, 2, 1, 1))
+        self.assertIn("|表ではない行です", out["text"])                            # 「|」で始まるが表でない行も消えない
         self.assertGreaterEqual(out["code"], 1)
         self.assertGreaterEqual(out["h"], 1)
         self.assertIn("docs/00_overview/現在地と計画.md", out["panel"])             # 出典の印を押すと、当時の道・版が出る
@@ -813,13 +919,64 @@ class PlaywrightUnknownTest(unittest.TestCase):
         out = json.loads(r.stdout.strip().splitlines()[-1])
         self.assertIn("モデルを呼んだかどうか分からない（キー ", out["banner1"])
         self.assertIn("会話の記録を確かめてから、必要なら送り直す", out["banner1"])
-        key = json.loads(out["stored1"])["key"]
+        key = json.loads(out["stored1"])["unk"]["key"]
         self.assertIn(key, out["banner1"])
-        self.assertEqual(json.loads(out["stored2"])["key"], key)                  # 開き直しても同じキー
+        self.assertEqual(json.loads(out["stored2"])["unk"]["key"], key)                  # 開き直しても同じキー
         self.assertTrue(out["banner2_visible"])
         self.assertIn(key, out["banner2"])
         self.assertEqual(out["textbox"], "どう思う？")
         self.assertTrue(out["banner3_visible"])                                   # 「記録を確かめた」でも自動では消えない
-        self.assertEqual(json.loads(out["stored3"])["key"], key)
+        self.assertEqual(json.loads(out["stored3"])["unk"]["key"], key)
         self.assertEqual(len(calls), 1)                                           # 自動で再送しない
         self.assertEqual(chat.read_messages("unk"), [])
+
+
+@unittest.skipUnless(PW_PY.exists() and (PW_HOME / "browsers").is_dir(), "Playwright が無い")
+class PlaywrightMultiChatTest(unittest.TestCase):
+    """会話ごとの待ち・本文を直して送るときの照会→確認・保存失敗で送らない・切り替えの競合・照会は開いた直後の 1 回だけ。"""
+
+    setUp = PlaywrightXssTest.setUp
+    stop = PlaywrightXssTest.stop
+
+    def test_pending_per_chat_and_confirm(self):
+        calls = []
+
+        def ask(self_, system, user):
+            calls.append(1)
+            return REAL_ASK(self_, system, user)
+        chat.new_session("unk", project="ruka-core", hub=self.tmp / "hub", target="mock-unknown")
+        (self.tmp / "console" / "allow.json").write_text(json.dumps({"chats": ["unk", "pj"]}), encoding="utf-8")
+        env = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(PW_HOME / "browsers")}
+        with mock.patch.object(adapters.MockAdapter, "ask", ask):
+            r = subprocess.run([str(PW_PY), str(Path(__file__).with_name("pw_multi.py")),
+                                f"http://127.0.0.1:{self.port}/", OWNER],
+                               capture_output=True, text=True, timeout=180, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+        # 本文を直して送る：同じキーで照会 → 確認が 1 回（キャンセル → POST しない・キーはそのまま）
+        self.assertEqual(len(out["dialogs_after_edit"]), 1)
+        self.assertIn("前の送信の結果が分からない", out["dialogs_after_edit"][0])
+        self.assertEqual(out["inquiries_after_edit"], 1)
+        self.assertTrue(out["inquiry_key_ok"])
+        self.assertEqual(out["posts_after_edit"], 0)
+        self.assertEqual(out["stored_key_after_cancel"], out["key1"])
+        # 別の会話の送信は、ほかの会話の待ちを上書きしない
+        self.assertTrue(out["unknown_hidden_in_pj"])
+        self.assertEqual(out["stored_sids"], ["unk"])                              # pj は完了で消え、unk は残る
+        self.assertTrue(out["unk_still_unknown"])
+        # 保存に失敗したら送らない
+        self.assertEqual(out["posts_when_save_fails"], 0)
+        self.assertIn("保存できなかった", out["status_when_save_fails"])
+        # その会話に戻ったら警告が必ず出る
+        self.assertTrue(out["unknown_back_in_unk"])
+        self.assertIn(out["key1"], out["unknown_text_back"])
+        # OK なら新しいキーで送る（確認はあわせて 2 回）
+        self.assertEqual(out["dialogs_total"], 2)
+        self.assertNotEqual(out["key2"], out["key1"])
+        self.assertEqual(out["posts_total"], 3)                                    # unk・pj・unk（新しいキー）
+        self.assertEqual(len(calls), 3)
+        # 自動の照会は開いた直後の 1 回だけ。画面の更新では照会しない
+        self.assertEqual(out["inquiries_on_refresh"], 0)
+        # 切り替えの競合：取得を始めた会話ではなくなったあとに届いた応答は捨てる
+        self.assertEqual(out["held"], 1)
+        self.assertEqual(out["h2_after_race"], "unk")

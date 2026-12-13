@@ -38,7 +38,7 @@
       "enabled": true
     },
     "mock-unknown": {
-      "label": "モック（返事を作ったあとで失敗する。成否「不明」を起こす用。外には出ない）",
+      "label": "試験用のモック（外に送らない）",
       "adapter": "mock", "mock_style": "fail_after_call",
       "route": "mock", "harness": "none", "vendor": "none", "model": "mock-unknown",
       "tier": "T2", "system_mode": "system", "inner_prompt": false, "cost_basis": "なし",
