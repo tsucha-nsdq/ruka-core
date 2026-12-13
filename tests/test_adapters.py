@@ -174,18 +174,32 @@ class CommandAdapterTest(NoOutsideTestCase):
 class FakeOllama:
     """本物の Ollama の代わり。道ごとに決まった返事を返す（ネットワークには出ない）。"""
 
-    def __init__(self, chat=None, digest="sha256:500a1f067a9f" + "0" * 52, version="0.40.18", chat_exc=None):
+    OK_STATUS = {"cloud": {"disabled": True, "source": "env"}}
+
+    def __init__(self, chat=None, digest="sha256:500a1f067a9f" + "0" * 52, version="0.40.18", chat_exc=None,
+                 status=None, status_raw=None, status_exc=None, model_extra=None):
         self.chat, self.digest, self.version, self.chat_exc = chat or {}, digest, version, chat_exc
+        self.status = self.OK_STATUS if status is None else status
+        self.status_raw, self.status_exc, self.model_extra = status_raw, status_exc, model_extra or {}
         self.requests = []
 
     def open(self, req, timeout=None):
         from urllib.parse import urlparse
         self.requests.append(req)
         path = urlparse(req.full_url).path
-        if path == "/api/version":
+        if path == "/api/status":
+            if self.status_exc:
+                raise self.status_exc
+            if self.status_raw is not None:
+                fake = mock.MagicMock()
+                fake.__enter__.return_value = io.BytesIO(self.status_raw)
+                return fake
+            body = self.status
+        elif path == "/api/version":
             body = {"version": self.version}
         elif path == "/api/tags":
-            body = {"models": [{"name": "qwen3:8b", "model": "qwen3:8b", "digest": self.digest}]}
+            body = {"models": [dict({"name": "qwen3:8b", "model": "qwen3:8b", "digest": self.digest,
+                                     "size": 5_200_000_000}, **self.model_extra)]}
         else:
             if self.chat_exc:
                 raise self.chat_exc
@@ -284,6 +298,65 @@ class OllamaAdapterTest(NoOutsideTestCase):
         for path in ("/api/pull", "/api/delete", "/api/generate"):
             with self.assertRaises(adapters.NotApproved):
                 adapters.check_local_url("http://127.0.0.1:11434" + path, adapters.OLLAMA_INFO_PATHS)
+
+
+class LocalityCheckTest(OllamaAdapterTest):
+    """送る直前のローカル性の確認（承認の 6、2026-12-13）。確かめられなければ送らない・ほかへ切り替えない。"""
+
+    OKCHAT = {"message": {"content": "あーし"}, "prompt_eval_count": 10, "eval_count": 2, "done_reason": "stop"}
+
+    def refused(self, fake, word=None):
+        with self.assertRaises(adapters.NotApproved) as cm:
+            self.run_with(fake)
+        self.assertEqual(fake.chat_payload(), [], "問いを送っていない")
+        if word:
+            self.assertIn(word, str(cm.exception))
+        return cm.exception
+
+    def test_ok_status_is_recorded(self):
+        reply = self.run_with(FakeOllama(self.OKCHAT, status={"cloud": {"disabled": True, "source": "both"}}))
+        rec = json.loads(reply.meta["ローカル性の確認"])
+        self.assertEqual((rec["cloud.disabled"], rec["cloud.source"], rec["モデルID"], rec["手元のモデル"]),
+                         (True, "both", "500a1f067a9f", True))
+        self.assertIn("通信の遮断の保証ではない", rec["注"])
+
+    def test_cloud_not_strictly_disabled_is_refused(self):
+        for st in ({"cloud": {"disabled": False, "source": "none"}}, {"cloud": {"disabled": "true", "source": "env"}},
+                   {"cloud": {"disabled": 1, "source": "env"}}, {"cloud": {"disabled": None, "source": "env"}}):
+            self.refused(FakeOllama(self.OKCHAT, status=st), "cloud")
+
+    def test_missing_or_unknown_fields_are_refused(self):
+        for st in ({}, {"cloud": {}}, {"cloud": {"disabled": True}}, {"cloud": {"source": "env"}},
+                   {"cloud": "disabled"}, {"cloud": {"disabled": True, "source": "somewhere"}}):
+            self.refused(FakeOllama(self.OKCHAT, status=st))
+
+    def test_broken_or_unknown_response_shape_is_refused(self):
+        for raw in (b"not json", b"[1, 2]", b"", b"\xff\xfe"):
+            self.refused(FakeOllama(self.OKCHAT, status_raw=raw), "送らない")
+
+    def test_timeout_and_network_errors_are_refused(self):
+        import socket
+        import urllib.error
+        for exc in (socket.timeout("timed out"), urllib.error.URLError("refused"), ConnectionResetError()):
+            self.refused(FakeOllama(self.OKCHAT, status_exc=exc), "確かめられない")
+
+    def test_cloud_or_weightless_model_is_refused(self):
+        self.refused(FakeOllama(self.OKCHAT, model_extra={"remote_host": "https://ollama.com"}), "クラウド")
+        self.refused(FakeOllama(self.OKCHAT, model_extra={"size": 0}), "大きさ")
+        self.refused(FakeOllama(self.OKCHAT, model_extra={"size": "5GB"}), "大きさ")
+
+    def test_checked_before_every_inference(self):
+        fake = FakeOllama(self.OKCHAT)
+        with mock.patch("ruka_core.adapters.local_opener", return_value=fake):
+            ad = adapters.OllamaAdapter({"url": self.OK, "model": "qwen3:8b", "model_id": "500a1f067a9f"})
+            ad.ask("芯", "1")
+            fake.status = {"cloud": {"disabled": False, "source": "none"}}   # 途中でクラウドが戻った
+            with self.assertRaises(adapters.NotApproved):
+                ad.ask("芯", "2")
+        from urllib.parse import urlparse
+        paths = [urlparse(r.full_url).path for r in fake.requests]
+        self.assertEqual(paths.count("/api/status"), 2)                      # 推論ごとに確かめた
+        self.assertEqual(paths.count("/api/chat"), 1)                        # 2 回目は送っていない
 
 
 class NoRealModelGuardTest(NoOutsideTestCase):
