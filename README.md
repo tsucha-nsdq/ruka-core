@@ -61,3 +61,21 @@ bin/ruka-eval unblind <blind のフォルダ> --by つーちゃ  # 書き込ん�
 
 1 行 1 回答の記録に、モデルの ID・実行環境の版・生成の設定・終わり方・**文脈の状態**（タイムアウト／出力上限到達／文脈超過の疑い＝トークン数からの推定／実際の切り捨て＝Ollama のログに証拠があるときだけ／切り捨てなし（ログで確認）／切り捨ては不明）と、その根拠・試行 ID・入力と出力の文字数（トークンとは別の列。トークンが分からなければ空のまま）・使用量のメモ（ai-ask の記録をどう読んだか）・**呼び方（cli／api／local／mock）**・道具立て・人格の渡し方（system／prepend）・CLI の中の指示のあり・なし・区分（primary／fallback／experimental、役ごと）・送り先の格・秒・トークン（報告か見積もりか）・費用の形（定額／従量／手元）を残す。
 表（report）は呼び方ごとに分ける。CLI 経由と API 経由を同じ表で比べない。
+
+## ruka-council（議題を複数の実行環境に独立に聞く。今はモックだけ）
+
+同じ議題を、第 1 回は独立に、第 2 回は「ほかの人の前の回の答え」を**データ（引用）**として付けて聞き直す。議会は文章のファイルを作るだけで、コードの変更・コマンドの実行はしない。
+
+```sh
+bin/ruka-council new d1 --question "問い" --participant gpt=mock:レビュー役 --participant gem=mock-keigo [--facilitator るか] [--material 資料.md]
+bin/ruka-council approve d1 --by つーちゃ     # 人だけが承認する。承認のあとで議題・資料が変わると ask は止まる
+bin/ruka-council ask d1 --round 1             # 実行環境は policy.json の関所（check_send）を通る
+bin/ruka-council ask d1 --round 2
+bin/ruka-council status d1
+bin/ruka-council decide d1 1 --by つーちゃ    # decisions.md の案 1 に「承認：名前 日付」を付ける
+```
+
+置き場は `~/.local/state/ruka-council/<議題ID>/`（`RUKA_COUNCIL_STATE` で変更。0700/0600、議題 ID は使い回さない）。
+`agenda.json`（プログラムが信じる）・`agenda.md`（人が読む）・`materials.lock.json`・`approval.json`・`transcript.md`（足すだけ。答えは抜粋 400 字まで）・
+`answers/round-<n>/<名前>.txt`（答えの原文）・`decisions.md`・`open.md`・`STOP`（置くと呼ばない）・`ledger.jsonl`（呼ぶたび 1 行）。
+上限（既定：2 回・呼ぶ 4 回・100 円）と秘密の検査は、呼ぶたびに見る。進行役は名前だけ（モデルは呼ばない）。
