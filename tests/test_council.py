@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import stat
@@ -204,7 +206,7 @@ class CouncilTest(NoOutsideTestCase):
         self.assertEqual(self.run_cli("decide", "t1", "1", "--by", "つーちゃ"), 0)
         lines = (d / "decisions.md").read_text(encoding="utf-8").splitlines()
         i = lines.index("1. 案その一")
-        self.assertRegex(lines[i + 1], r"^承認：つーちゃ \d{4}-\d{2}-\d{2}$")
+        self.assertRegex(lines[i + 1], r"^承認：つーちゃ \d{4}-\d{2}-\d{2}（名前の指定）$")
         self.assertEqual([x["approved"] for x in council.status("t1")["decisions"]], [True, False])
         self.assertEqual(self.run_cli("decide", "t1", "1", "--by", "つーちゃ"), 2)   # 二重には付けない
         self.assertEqual(self.run_cli("decide", "t1", "9", "--by", "つーちゃ"), 2)
@@ -217,3 +219,113 @@ class CouncilTest(NoOutsideTestCase):
         self.run_cli("approve", "t1", "--by", "つーちゃ")
         council.ask_round(ROOT, "t1", 1)                       # 進行役は呼ばない（参加者の分だけ）
         self.assertEqual(len(council.read_ledger(d)), 2)
+
+    # --- 引用の長さ・引用の検査 ---
+    def test_quote_truncated_with_marker(self):
+        d = self.approved("t1", "--quote-chars", "50")
+        self.assertEqual(council.load_agenda(d)["limits"]["quote_chars"], 50)
+        long = "い" * 200 + "\n" + "末尾ZZ"
+        with mock.patch.object(adapters.MockAdapter, "ask", lambda s, sy, u: adapters.Reply(long, "m")):
+            council.ask_round(ROOT, "t1", 1)
+        ag = council.load_agenda(d)
+        r2 = council.build_user_text(d, ag, ag["participants"][0], 2)
+        self.assertIn("い" * 50, r2)
+        self.assertNotIn("い" * 51, r2)
+        self.assertNotIn("末尾ZZ", r2)
+        self.assertIn("（ここで切った：元は 205 字。原文は手元にある）", r2)
+
+    def test_quote_short_has_no_marker_and_old_agenda_uses_default(self):
+        d = self.approved()
+        council.ask_round(ROOT, "t1", 1)
+        ag = council.load_agenda(d)
+        del ag["limits"]["quote_chars"]                       # 古い agenda.json
+        self.assertEqual(council.DEFAULT_LIMITS["quote_chars"], 1500)
+        r2 = council.build_user_text(d, ag, ag["participants"][0], 2)
+        self.assertNotIn("ここで切った", r2)
+        (d / "answers/round-1/gem.txt").write_text("う" * 1600, encoding="utf-8")
+        r2 = council.build_user_text(d, ag, ag["participants"][0], 2)
+        self.assertIn("う" * 1500, r2)
+        self.assertNotIn("う" * 1501, r2)
+        self.assertIn("元は 1600 字", r2)
+
+    def test_secret_in_quote_stops_before_any_call(self):
+        d = self.approved()
+        secret = "sk-ant-" + "a" * 40
+        with mock.patch.object(adapters.MockAdapter, "ask", lambda s, sy, u: adapters.Reply(f"鍵 {secret}", "m")):
+            council.ask_round(ROOT, "t1", 1)
+        self.assertEqual(len(council.read_ledger(d)), 2)
+        with mock.patch.object(adapters.MockAdapter, "ask") as ask:
+            with self.assertRaisesRegex(council.CouncilError, "引用に|の引用"):
+                council.ask_round(ROOT, "t1", 2)
+            ask.assert_not_called()
+        self.assertEqual(len(council.read_ledger(d)), 2)
+        self.assertFalse((d / "answers/round-2").exists())
+
+    # --- 承認の assurance / evidence ---
+    def real_root(self):
+        root = self.copy_root()
+        pol = json.loads((root / "policy/policy.json").read_text(encoding="utf-8"))
+        pol["targets"]["real"] = {"adapter": "http", "route": "api", "enabled": True, "verified": True}
+        (root / "policy/policy.json").write_text(json.dumps(pol), encoding="utf-8")
+        council.new_agenda(root, "t1", "q", ["a=mock", "b=real"])
+        return root
+
+    def test_approval_json_has_assurance_and_evidence(self):
+        d = self.new()
+        self.assertEqual(self.run_cli("approve", "t1", "--by", "つーちゃ", "--evidence", "2026-12-13 21:10 の会話での指示"), 0)
+        ap = json.loads((d / "approval.json").read_text(encoding="utf-8"))
+        self.assertEqual(ap["assurance"], "named-only")
+        self.assertEqual(ap["evidence"], "2026-12-13 21:10 の会話での指示")
+        d2 = self.new("t2")
+        self.run_cli("approve", "t2", "--by", "つーちゃ")
+        ap2 = json.loads((d2 / "approval.json").read_text(encoding="utf-8"))
+        self.assertEqual(ap2["assurance"], "named-only")
+        self.assertIsNone(ap2["evidence"])
+        for bad in ("a\nb", "あ" * 501):
+            with self.assertRaises(council.CouncilError):
+                council.approve("t2", "つーちゃ", bad)
+
+    def test_real_target_send_needs_evidence(self):
+        root = self.real_root()
+        council.approve("t1", "つーちゃ")                       # 根拠なし
+        d = council.agenda_dir("t1")
+        with mock.patch.object(adapters, "make_adapter") as ma:
+            with self.assertRaisesRegex(council.CouncilError, "--evidence"):
+                council.ask_round(root, "t1", 1, send=True)
+            ma.assert_not_called()
+        self.assertEqual(council.read_ledger(d), [])
+        self.assertFalse((d / "answers/round-1").exists())
+
+    def test_real_target_send_with_evidence_proceeds(self):
+        root = self.real_root()
+        council.approve("t1", "つーちゃ", "会話での指示")
+        with mock.patch.object(adapters, "make_adapter", return_value=adapters.MockAdapter({"mock_style": "ruka"})) as ma:
+            council.ask_round(root, "t1", 1, send=True)
+        self.assertEqual(ma.call_count, 2)
+
+    def test_mock_only_needs_no_evidence(self):
+        self.approved()
+        council.ask_round(ROOT, "t1", 1, send=True)
+        self.assertEqual(len(council.read_ledger(council.agenda_dir("t1"))), 2)
+
+    def test_status_shows_assurance_and_evidence(self):
+        self.new()
+        council.approve("t1", "つーちゃ", "会話での指示")
+        s = council.status("t1")["approval"]
+        self.assertIn("つーちゃ", s)
+        self.assertIn("名前の指定だけ・本人確認ではない", s)
+        self.assertIn("根拠：会話での指示", s)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.run_cli("status", "t1")
+        self.assertIn("承認：つーちゃ（名前の指定だけ・本人確認ではない）根拠：会話での指示", buf.getvalue())
+
+    def test_decide_mark_and_evidence(self):
+        d = self.approved()
+        with (d / "decisions.md").open("a", encoding="utf-8") as f:
+            f.write("\n1. 案その一\n2. 案その二\n")
+        self.assertEqual(self.run_cli("decide", "t1", "1", "--by", "つーちゃ", "--evidence", "会話での指示"), 0)
+        lines = (d / "decisions.md").read_text(encoding="utf-8").splitlines()
+        self.assertRegex(lines[lines.index("1. 案その一") + 1],
+                         r"^承認：つーちゃ \d{4}-\d{2}-\d{2}（名前の指定） 根拠：会話での指示$")
+        self.assertTrue(council.status("t1")["decisions"][0]["approved"])
