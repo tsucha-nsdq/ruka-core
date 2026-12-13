@@ -100,9 +100,12 @@ class RouteSeparationTest(EvalTestCase):
         self.root = self.copy_root()
         pj = self.root / "policy" / "policy.json"
         policy = json.loads(pj.read_text(encoding="utf-8"))
+        from ruka_core import isolation
         for name in ("gpt-cli", "gemini-api"):
-            policy["targets"][name].update(enabled=True, verified=True, isolation_verified=True)
-            policy["targets"][name].pop("sandbox", None)     # このテストは呼び方の分け方を見る（囲いは別のテスト）
+            t = policy["targets"][name]
+            t.update(enabled=True, verified=True, isolation_verified=True)
+            t.pop("sandbox", None)     # このテストは呼び方の分け方を見る（囲いは別のテスト）
+            t["isolation_record"] = {"囲いの設定の sha256": None, "口の設定の sha256": isolation.adapter_sha256(t)}
         policy["targets"]["gemini-api"]["model"] = "gemini-4-hydrogen"
         pj.write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
         calls = self.tmp / "ai-ask"

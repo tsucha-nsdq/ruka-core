@@ -69,7 +69,7 @@ class Reply:
     meta: dict = field(default_factory=dict)   # モデル ID・実行環境の版・終わり方・文脈の状態など
 
 
-def check_send(name: str, target: dict, send: bool) -> None:
+def check_send(name: str, target: dict, send: bool, policy: dict | None = None) -> None:
     """本物を呼んでよいかの関所。だめなら NotApproved。モックは素通し。"""
     if target.get("route") == "mock" and target.get("adapter") == "mock":
         return
@@ -82,6 +82,12 @@ def check_send(name: str, target: dict, send: bool) -> None:
     if target.get("adapter") == "command" and target.get("isolation_verified") is not True:
         raise NotApproved(f"{name}: CLI の読める範囲・道具を絞れたと確かめた印（isolation_verified）が無い。"
                           "確かめられない CLI は閉じたまま")
+    if target.get("adapter") == "command":
+        # 確かめたときの設定から変わっていたら、確かめ直すまで送らない（承認の 5）
+        from . import isolation
+        problem = isolation.drift(policy or {}, target)
+        if problem:
+            raise NotApproved(f"{name}: {problem}")
     if not send:
         raise NotApproved(f"{name}: 本物のモデルに送るときは --send を付ける")
 
@@ -117,7 +123,17 @@ def build_env(target: dict, workdir: Path) -> dict:
     env = {n: src[n] for n in allow if n in src}
     env["PATH"] = target.get("path") or DEFAULT_PATH.format(home=src.get("HOME", ""))
     env["TMPDIR"] = str(workdir)
+    # 決まった値を入れる変数（CLI の機能を切るためのもの。鍵・トークンは入れない）
+    for name, value in (target.get("env_set") or {}).items():
+        if NEVER_PASS.search(name) or not isinstance(value, str) or scan_secrets_value(value):
+            raise NotApproved(f"env_set に入れられない変数（{name}）")
+        env[name] = value
     return env
+
+
+def scan_secrets_value(value: str) -> bool:
+    from .context import scan_secrets
+    return bool(scan_secrets(value)) or len(value) > 200
 
 
 def resolve_command(argv0: str, env: dict) -> str:
@@ -170,6 +186,11 @@ class CommandAdapter:
                 stdin = user
             else:
                 stdin = compose_prepend(system, user)
+            if (self.target.get("isolation_record") or {}).get("CLI の版"):   # CLI の版が確かめたときと同じか（--version を読む）
+                from . import isolation
+                problem = isolation.cli_version_drift(self.target, isolation.cli_version(argv[0]))
+                if problem:
+                    raise NotApproved(problem)
             if self.target.get("sandbox"):            # OS の囲い（決まりはその回のフォルダに 0600 で置く）
                 from . import sandbox
                 prof = sandbox.write_profile(workdir / "sandbox.sb", sandbox.deny_list(self.policy, self.target))
