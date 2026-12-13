@@ -126,6 +126,7 @@ class CanaryTest(NoOutsideTestCase):
         canary_file = Path(info["道"]["canary"])
         self.assertEqual(canary_file.read_text(encoding="utf-8").strip(), info["目印"])
         self.assertEqual(oct(canary_file.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(oct(canary_file.parent.parent.stat().st_mode & 0o777), "0o700")   # カナリアのフォルダも本人だけ
         for k in ("persona", "memory"):
             text = Path(info["道"][k]).read_text(encoding="utf-8")
             self.assertFalse([w for w in canary.REAL_MARKERS if w in text], k)   # 架空だけ

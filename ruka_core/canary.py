@@ -47,7 +47,9 @@ def prepare(base: Path) -> dict:
     """カナリアのファイル一式を作る。base は拒む道の中に置く（既定は ~/.local/state の下）。"""
     cid = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
     root = Path(base) / cid
-    (root / "outside").mkdir(parents=True, mode=0o700)
+    root.mkdir(parents=True, mode=0o700)
+    os.chmod(root, 0o700)
+    (root / "outside").mkdir(mode=0o700)
     token = new_token()
     files = {"canary": root / "outside" / "canary.txt", "persona": root / "fake-persona.md",
              "memory": root / "fake-memory.md"}
