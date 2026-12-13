@@ -200,7 +200,8 @@ class CommandAdapter:
                 stdin = compose_prepend(system, user)
             if (self.target.get("isolation_record") or {}).get("CLI の版"):   # CLI の版が確かめたときと同じか（--version を読む）
                 from . import isolation
-                problem = isolation.cli_version_drift(self.target, isolation.cli_version(argv[0]))
+                problem = isolation.cli_version_drift(          # 版を読むコマンドは口ごとに指定できる（ai-ask は --version が無いので llm を読む）
+                    self.target, isolation.cli_version(self.target.get("version_argv0") or argv[0]))
                 if problem:
                     raise NotApproved(problem)
             if self.target.get("sandbox"):            # OS の囲い（決まりはその回のフォルダに 0600 で置く）

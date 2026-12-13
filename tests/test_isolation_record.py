@@ -95,3 +95,28 @@ class ClaudeTargetConfigTest(NoOutsideTestCase):
         for bad in ({"ANTHROPIC_API_KEY": "x"}, {"X": "sk-" + "Ab1" * 10}, {"Y": 1}):
             with self.assertRaises(adapters.NotApproved):
                 adapters.build_env({"env_set": bad}, Path("/tmp"))
+
+
+class VersionArgv0Test(NoOutsideTestCase):
+    """版を読むコマンドを口ごとに指定できる（ai-ask は --version が無い）。"""
+
+    def test_policy_points_version_to_real_cli(self):
+        import json
+        from pathlib import Path
+        p = json.loads((Path(__file__).resolve().parents[1] / "policy" / "policy.json").read_text(encoding="utf-8"))
+        self.assertEqual(p["targets"]["gemini-api"]["version_argv0"], "llm")
+        self.assertEqual(p["targets"]["gpt-cli"]["version_argv0"], "codex")
+
+    def test_adapter_reads_version_from_version_argv0(self):
+        from unittest import mock
+        from ruka_core import adapters, isolation
+        target = {"adapter": "command", "argv": ["ai-ask", "gemini"], "version_argv0": "llm", "system_mode": "prepend",
+                  "isolation_record": {"CLI の版": "llm, version 0.38"}}
+        seen = []
+        def fake_version(argv0, timeout=30):
+            seen.append(argv0)
+            return "llm, version 0.39"
+        with mock.patch.object(isolation, "cli_version", fake_version):
+            with self.assertRaises(adapters.NotApproved):
+                adapters.make_adapter(target, {"targets": {}}).ask("s", "u")
+        self.assertEqual(seen, ["llm"])
