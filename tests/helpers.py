@@ -19,7 +19,8 @@ class NoOutsideTestCase(unittest.TestCase):
 
     def setUp(self):
         for target in ("subprocess.run", "urllib.request.urlopen", "urllib.request.OpenerDirector.open",
-                       "subprocess.Popen", "socket.create_connection"):
+                       "subprocess.Popen", "socket.create_connection", "socket.socket.connect",
+                       "socket.socket.connect_ex"):
             p = mock.patch(target, side_effect=_forbidden)
             p.start()
             self.addCleanup(p.stop)
