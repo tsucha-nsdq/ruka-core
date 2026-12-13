@@ -80,7 +80,7 @@
     },
     "gpt-cli": {
       "label": "GPT（ai-ask 経由・Codex CLI・定額）",
-      "adapter": "command", "sandbox": {"deny": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles/claude", "~/.claude", "~/.codex/memories*", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.config/suzune", "~/.config/rclone", "~/.config/mail-tidy", "~/.ollama/id_ed25519", "~/.local/state/ruka-eval"], "deny_extra": ["~/.config/op-connect"]}, "argv": ["ai-ask", "--isolated", "--no-footer", "gpt"], "usage_from": "ai-ask", "usage_who": "gpt",
+      "adapter": "command", "sandbox": {"deny": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles/claude", "~/.claude", "~/.codex/memories*", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.config/suzune", "~/.config/rclone", "~/.config/mail-tidy", "~/.ollama/id_ed25519", "~/.local/state/ruka-eval"], "deny_extra": ["~/.config/op-connect"]}, "version_argv0": "codex", "argv": ["ai-ask", "--isolated", "--no-footer", "gpt"], "usage_from": "ai-ask", "usage_who": "gpt",
       "route": "cli", "harness": "ai-ask+codex", "vendor": "openai", "model": "(ai-ask の既定)",
       "tier": "T2", "system_mode": "prepend", "inner_prompt": true, "cost_basis": "定額",
       "class": {"work": "experimental", "voice": "experimental"},
@@ -89,7 +89,7 @@
     },
     "gemini-api": {
       "label": "Gemini（ai-ask 経由・有料 API）",
-      "adapter": "command", "sandbox": {"deny": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles/claude", "~/.claude", "~/.codex/memories*", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.config/suzune", "~/.config/rclone", "~/.config/mail-tidy", "~/.ollama/id_ed25519", "~/.local/state/ruka-eval"], "deny_extra": ["~/.codex"]}, "argv": ["ai-ask", "--isolated", "--no-footer", "gemini"], "usage_from": "ai-ask", "usage_who": "gemini",
+      "adapter": "command", "sandbox": {"deny": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles/claude", "~/.claude", "~/.codex/memories*", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.config/suzune", "~/.config/rclone", "~/.config/mail-tidy", "~/.ollama/id_ed25519", "~/.local/state/ruka-eval"], "deny_extra": ["~/.codex"]}, "argv": ["ai-ask", "--isolated", "--no-footer", "gemini"], "version_argv0": "llm", "usage_from": "ai-ask", "usage_who": "gemini",
       "route": "api", "harness": "ai-ask+llm", "vendor": "google", "model": "(ai-ask の既定)",
       "tier": "T1", "system_mode": "prepend", "inner_prompt": false, "cost_basis": "従量",
       "class": {"work": "experimental", "voice": "experimental"},
