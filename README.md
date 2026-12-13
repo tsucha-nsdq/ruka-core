@@ -67,18 +67,25 @@ bin/ruka-eval unblind <blind のフォルダ> --by つーちゃ  # 書き込ん�
 
 ```
 bin/ruka-chat new <session_id> [--role work|voice] [--target mock] [--tier T2]
-bin/ruka-chat say <session_id> "text" [--target NAME] [--send]
+bin/ruka-chat say <session_id> "text" [--target NAME] [--send] [--allow-drop]
 bin/ruka-chat switch <session_id> NAME
 bin/ruka-chat show <session_id>
-bin/ruka-chat summarize <session_id> [--target T] [--send] [--keep 4] [--text-file F]
+bin/ruka-chat summarize <session_id> [--target T] [--send] [--keep 4] [--text-file F]   # 下書きを作る
+bin/ruka-chat summary show <session_id> <draft_id>
+bin/ruka-chat summary approve <session_id> <draft_id> --by 名前                          # 人が承認して初めて会話に入る
 ```
 
 - 置き場は `~/.local/state/ruka-chat/<session_id>/`（`RUKA_CHAT_STATE` で変えられる。フォルダ 0700・ファイル 0600。session_id は run_id と同じ決まりで、使い済みなら止める）
 - `session.json`：会話の情報（役・格・記憶パック・人格の sha256・文脈の上限・いまの送り先）
 - `messages.jsonl`：**正本**。1 行 1 発言で `seq`・`time`・`speaker`（つーちゃ／るか）・`target`・`model`・`route`・`in_tokens`・`out_tokens`・`context_sha`・`chars`・`text`（るかの行は切り捨てた件数 `dropped` も）
 - `transcript.md`：人が読む用。`messages.jsonl` から毎回作り直す（読み戻さない）
-- 送る前に `check_send`（本物は承認が無いと拒否）→ 共通人格の組み立て（記憶は作り物の評価パックだけ。本物の記憶を入れる口は無い）→ 文脈の上限（古い発言から外す。`messages.jsonl` は削らない。今回の発言だけで超えるなら拒否）→ 秘密の検査（当たれば送らず、記録もしない）の順
-- 要約（段 3）：`summarize` を人が打ったときだけ、直近 `--keep` 発言を除く古い発言を 1 つの要約にして `messages.jsonl` に足す（`kind: summary`・`covers_until`・`made_by: human|model`）。`--text-file` なら人の要約でモデルは呼ばない。前の要約があれば、その本文＋それ以降を材料に積み重ねる。`say` は最新の要約を `【これまでの要約（データ）】` として頭に置き、`covers_until` より後の発言だけを履歴にする。送る文・返った要約は秘密の検査を通す。古い行（`kind` 無し）もそのまま読める
+- 送る前に `check_send`（本物は承認が無いと拒否）→ 共通人格の組み立て（記憶は作り物の評価パックだけ。本物の記憶を入れる口は無い）→ 文脈の上限（古い発言から外す＝落ちるなら先に知らせて止める。`messages.jsonl` は削らない。今回の発言だけで超えるなら拒否）→ 秘密の検査（当たれば送らず、記録もしない）の順
+- 要約（段 3）は下書き→人の承認の 2 段。会話の中の「承認」は意味を持たない（承認は `summary approve --by`＝空白・改行なしの名前だけ）
+  - `summarize`（人が打ったときだけ。自動では作らない）：直近 `--keep` 発言を除く古い発言を、`summary-drafts/<draft_id>.json`（0600）に下書きとして置く。`messages.jsonl` には書かず、`say` にも渡らない。作るモデルは既定で今の送り先（`--target` で指定）。呼び出しは `say` と同じ `check_send`・秘密の検査・`--send` を通り、秘密に当たれば下書きも作らない
+  - モデルには「決まったこと（各項目に根拠の発言を `[#seq]` で付ける）／未決／要旨」の 3 見出しで書かせ、見出しで分けて `decided`（`text`・`evidence_seq`・`evidence_ok`）・`open`・`gist` にする。分けられなければ全部 `gist`（`decided` は空）。機械が確かめるのは、根拠の番号が要約の範囲の中の要約でない発言として実在するかだけ（無い・根拠なしの項目は `evidence_ok: false`）。中身が根拠に合うかは人が読む。`--text-file` の人の要約も下書きになり（`made_by: human`）、同じ `[#seq]` の書き方を読む
+  - `summary show`：人が読む形で出す。`summary approve`：`evidence_ok: false` が 1 つでもあれば断る（直すなら人の要約として作り直す）。下書きを作ったあとに範囲の発言（`messages.jsonl` の行の sha256 を下書きに記録）が変わっていても、同じ下書きの 2 回目でも断る。承認で `messages.jsonl` に `kind: summary` の行を足す（`covers_from`・`covers_until`・`made_by`・`model`・`target`・`approved_by`・`approved_at`・`draft_id`・`draft_sha256`・`text`）。下書きは消さず `approved` の印を付ける
+  - 誤りは新しい要約を作り直して承認する（新しい行が最新。前の行は消さない）。前の承認済み要約があれば、その本文＋それ以降が材料。`say` は最新の承認済み要約を `【これまでの要約（データ）】` として頭に置き、`covers_until` より後の発言だけを履歴にする。送り先の格ごとの作り分けはせず、要約は元の会話の格を引き継ぎ、送るときの関所で止める。古い行（`kind` 無し・承認の項目が無い要約）もそのまま読める
+- 古い発言が上限で落ちるとき、`say` は送らずに止める（「古い発言が N 件落ちる（#a〜#b）」。`summarize` で要約を作るか `--allow-drop` で送る。判定は `--target` で替えた送り先の上限で）。`--allow-drop` なら今までどおり落として送り、`dropped` を記録する
 - 自動でモデルは替えない。履歴は `messages.jsonl` から取るので、`switch` や `say --target` で替えたあともそのまま続く
 
 ## ruka-council（議題を複数の実行環境に独立に聞く。今はモックだけ）
