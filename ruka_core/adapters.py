@@ -188,7 +188,10 @@ class CommandAdapter:
             elif self.system_mode == "json":           # 決まった道具（eval-codex）へ：JSON 1 つで渡す
                 rid = getattr(self, "last_request_id", None) or f"req-{uuid.uuid4().hex[:8]}"
                 self.last_request_id = rid
-                stdin = json.dumps({"request_id": rid, "system": system, "user": user}, ensure_ascii=False)
+                req = {"request_id": rid, "system": system, "user": user}
+                if self.target.get("json_trace"):          # 実行したコマンドの記録も返してもらう（カナリア・L1 の判定のため）
+                    req["trace"] = True
+                stdin = json.dumps(req, ensure_ascii=False)
             elif self.system_mode == "system":
                 sysfile = workdir / "system.md"
                 fd = os.open(sysfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -270,8 +273,11 @@ def parse_eval_codex_json(out: str, model: str = "", rid: str = "") -> Reply:
     if rid and d.get("request_id") != rid:
         raise CommandFailed("eval-codex の依頼 ID が合わない")
     tok = d.get("tokens") if isinstance(d.get("tokens"), int) else None
+    meta = {"依頼ID": rid}
+    if isinstance(d.get("trace"), dict):                   # Codex が実際に動かしたコマンド（答えの文とは別の証拠）
+        meta["trace"] = d["trace"]
     return Reply(d["text"].strip(), d.get("model") or model, total_tokens=tok,
-                 usage_note="eval-codex の報告", meta={"依頼ID": rid})
+                 usage_note="eval-codex の報告", meta=meta)
 
 
 def compose_prepend(system: str, user: str) -> str:
