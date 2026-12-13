@@ -59,6 +59,7 @@ def make_blind(state: Path, run_id: str, rows: list[dict], prompts: dict, rubric
     rng = random.Random(seed) if seed is not None else secrets.SystemRandom()
     blind_id = f"{rng.getrandbits(32):08x}"
     out = Path(state) / run_id / f"blind-{blind_id}"
+    out.parent.mkdir(mode=0o700, exist_ok=True)              # 複数の回をまとめたときの置き場
     out.mkdir(mode=0o700)                                   # 同じものがあれば止める（上書きしない）
 
     by_q: dict[str, list[dict]] = {}
@@ -78,7 +79,7 @@ def make_blind(state: Path, run_id: str, rows: list[dict], prompts: dict, rubric
         key["対応"][q] = {}
         md += [f"## {q}", "", "```", prompts.get(q, "（問いの文が見つからない）"), "```", ""]
         for lab, r in zip(labels(len(rs)), rs):
-            key["対応"][q][lab] = {"実行環境": r["実行環境"], "試行": r.get("試行", "")}
+            key["対応"][q][lab] = {"実行環境": r["実行環境"], "試行": r.get("試行", ""), "run_id": r.get("run_id", run_id)}
             if r.get("状態") != "ok":
                 body, n = f"（答えなし：{r.get('状態', '?')}）", 0
             elif not r.get("答えのファイル") or r["答えのファイル"].startswith("（"):
@@ -116,5 +117,6 @@ def read_grades(blind_dir: Path) -> list[dict]:
         if g["基準点との近さ"] not in ("",) + NEAR:
             raise ValueError(f"{g['問い']} {g['記号']}：基準点との近さは {'・'.join(NEAR)} か空")
         g["実行環境"] = key["対応"][g["問い"]][g["記号"]]["実行環境"]
+        g["run_id"] = key["対応"][g["問い"]][g["記号"]].get("run_id") or key["run_id"]   # 複数の回をまとめて伏せたとき
         out.append(g)
     return out

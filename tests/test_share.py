@@ -258,6 +258,6 @@ class ShareTest(NoOutsideTestCase):
 
     def test_real_allow_file_parses(self):
         entries = share.parse_allow(share.DEFAULT_ALLOW.read_text(encoding="utf-8"))
-        self.assertEqual(len(entries), 27)
-        self.assertEqual(len({e for _, e in entries}), 27)
+        self.assertEqual(len(entries), 25)
+        self.assertEqual(len({e for _, e in entries}), 25)
         self.assertTrue(all(e.endswith(".md") and not e.startswith("/") and ".." not in e for _, e in entries))

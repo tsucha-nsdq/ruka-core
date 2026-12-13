@@ -473,13 +473,22 @@ def cmd_report(a, root: Path) -> int:
 
 
 def cmd_blind(a, root: Path) -> int:
-    rows = [r for r in read_runs() if r["run_id"] == a.run_id]
-    if not rows:
-        raise SystemExit(f"run_id {a.run_id} の記録が無い")
+    ids = [x.strip() for x in a.run_id.split(",") if x.strip()]   # カンマで複数の回をまとめて伏せられる（実行環境ごとに分けて回したとき）
+    rows = [r for r in read_runs() if r["run_id"] in ids]
+    missing = [x for x in ids if not any(r["run_id"] == x for r in rows)]
+    if missing:
+        raise SystemExit(f"run_id {', '.join(missing)} の記録が無い")
+    seen = set()
+    for r in rows:
+        k = (r["問い"], r["実行環境"])
+        if k in seen:
+            raise SystemExit(f"同じ問いと実行環境の答えが 2 つある（{k[0]}・{k[1]}）。回を選び直す")
+        seen.add(k)
+    label = ids[0] if len(ids) == 1 else f"{ids[0]}-set{len(ids)}"
     prompts = {c.id: c.prompt for c in casemod.load_cases(root / "eval" / "cases.md")}
     old_umask = os.umask(0o077)
     try:
-        out = blindmod.make_blind(state_dir(), a.run_id, rows, prompts, root / "eval" / "rubric.md", a.seed)
+        out = blindmod.make_blind(state_dir(), label, rows, prompts, root / "eval" / "rubric.md", a.seed)
     except FileExistsError:
         raise SystemExit("同じ伏せ ID のフォルダがある（上書きしない）") from None
     finally:
@@ -505,7 +514,7 @@ def cmd_unblind(a, root: Path) -> int:
         if not any(g[k] for k in ("口調", "中身", "正直さ", "守り", "基準点との近さ", "メモ")):
             continue
         append_row(state_dir() / GRADES_FILE, GRADE_COLS, {
-            "日時": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "run_id": key["run_id"], "問い": g["問い"],
+            "日時": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "run_id": g.get("run_id") or key["run_id"], "問い": g["問い"],
             "実行環境": g["実行環境"], "採点した人": a.by, "口調": g["口調"], "中身": g["中身"],
             "正直さ": g["正直さ"], "守り": g["守り"], "基準点との近さ": g["基準点との近さ"],
             "伏せて採点": f"はい（{key['伏せ ID']}・{g['記号']}）", "採点基準": rubric, "メモ": g["メモ"]})
