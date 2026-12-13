@@ -95,3 +95,19 @@ bin/ruka-council decide d1 1 --by つーちゃ    # decisions.md の案 1 に「
 `agenda.json`（プログラムが信じる）・`agenda.md`（人が読む）・`materials.lock.json`・`approval.json`・`transcript.md`（足すだけ。答えは抜粋 400 字まで）・
 `answers/round-<n>/<名前>.txt`（答えの原文）・`decisions.md`・`open.md`・`STOP`（置くと呼ばない）・`ledger.jsonl`（呼ぶたび 1 行）。
 上限（既定：2 回・呼ぶ 4 回・100 円）と秘密の検査は、呼ぶたびに見る。進行役は名前だけ（モデルは呼ばない）。
+
+## ruka-share（許可リストに載せた Vault の資料だけを、手元に書き出す）
+
+外の AI に読ませてよい資料を、**許可リスト（1 行 1 ファイル）に載せたものだけ**手元の置き場に写す。外への通信・アップロードはしない（置き場から先は別の話）。
+
+```sh
+bin/ruka-share check  [--allow share/ruka-core.allow] [--hub ハブ] [--out 書き出し先] [--state 記録]   # 何も書かない
+bin/ruka-share export [同じ] [--by 名前] [--dry-run]
+```
+
+- 既定：hub=`~/obsidian/Omnicore/10_PROJECTS/13_MY_PROJECTS/Ruka Core`、out=`~/ai-share/export/ruka-core`、state=`~/.local/state/ai-export/ruka-core`
+- 許可リスト（`share/ruka-core.allow`）の断る条件：絶対の道・`..`・`* ? [`・フォルダ・`.md` 以外・存在しない・`claude-memory`／`.claude`・実体（シンボリックリンクの先）がハブの外・重複。1 つでもあれば何も書き出さず終了コード 1
+- 本文は `%%share:off%%` 〜 `%%share:on%%` の区間だけをマーカーごと抜く（閉じていない off は誤りで止める）。ほかは変えない
+- 加工のあとに検査（`scan_secrets`＋ホスト名・Tailscale・LAN の IP・ホームや Vault のパス・会社・案件名・メールアドレス）。当たれば何も書き出さず終了コード 1。出すのはファイル・行番号・種類の名前だけで、値は出さない
+- 書き出しは out の隣の一時フォルダに全部作ってから入れ替える（外したファイルは消え、途中で落ちても前の out は残る）。フォルダ 0700・ファイル 0600
+- out に `README.md`（読む AI への注意）・`MANIFEST.md`（export_id・ファイルと sha256・抜いた区間・前回との差）・`EXPORT-LOG.md`（履歴）。state に `manifest-<export_id>.json`・`latest.json`・`export-log.tsv`
