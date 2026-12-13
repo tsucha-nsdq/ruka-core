@@ -99,6 +99,7 @@
     "gpt-user": {
       "label": "G1：GPT（評価専用ユーザー ruka-eval の Codex、ローカル限定の SSH 経由・Runtime 評価）",
       "adapter": "command", "isolation_mode": "eval-user", "json_trace": true,
+      "version_argv0": "/opt/homebrew/bin/codex",
       "argv": ["ssh", "-i", "~/.ssh/ruka-eval-codex", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
                "-o", "ForwardX11=no", "-o", "RequestTTY=no", "-T", "ruka-eval@127.0.0.1"],

@@ -2,6 +2,7 @@
 
 実行環境ごとに残すもの：CLI の版・OS の囲いの設定の sha256・口の設定（argv・env_set・output）の sha256・
 口のコードのコミット・カナリアの run_id・確かめた日時。
+eval-user の口は加えて eval-codex の sha256 と CLI の版も見る。
 isolation_verified が true の実行環境は、今の囲いの設定・口の設定の sha256 が記録と同じでなければ送らない
 （drift）。CLI の版は、送る前に --version を読んで比べる（cli_version_drift）。
 """
@@ -44,6 +45,22 @@ def record(policy: dict, target: dict, root: Path, canary_run_id: str, cli_argv0
             "カナリアの run_id": canary_run_id, "確かめた日時": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
 
 
+EVAL_CODEX_DEFAULT = "/usr/local/libexec/ruka-eval/eval-codex"
+
+
+def eval_codex_drift(rec: dict) -> str | None:
+    """評価専用ユーザーの口（isolation_mode: eval-user）：実行環境の eval-codex の中身が、確かめたときと同じか。
+    CLI の版は adapters の送る前の確かめ（cli_version_drift）が見る。"""
+    path = rec.get("eval-codex の道") or EVAL_CODEX_DEFAULT
+    try:
+        now = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError as e:
+        return f"評価専用ユーザーの実行環境が、確かめたときと違う（eval-codex {path} を読めない：{e.__class__.__name__}）。確かめ直すまで送らない"
+    if rec.get("eval-codex の sha256") != now:
+        return f"評価専用ユーザーの実行環境が、確かめたときと違う（eval-codex {path} の中身が変わった）。確かめ直すまで送らない"
+    return None
+
+
 def drift(policy: dict, target: dict) -> str | None:
     """isolation_verified の実行環境で、記録と今の設定が違えば理由を返す。"""
     if target.get("isolation_verified") is not True:
@@ -55,6 +72,8 @@ def drift(policy: dict, target: dict) -> str | None:
         return "OS の囲いの設定が、確かめたときから変わっている。確かめ直すまで送らない"
     if rec.get("口の設定の sha256") != adapter_sha256(target):
         return "口の設定（argv・env など）が、確かめたときから変わっている。確かめ直すまで送らない"
+    if target.get("isolation_mode") == "eval-user":
+        return eval_codex_drift(rec)
     return None
 
 
@@ -62,5 +81,7 @@ def cli_version_drift(target: dict, current: str) -> str | None:
     rec = target.get("isolation_record") or {}
     want = rec.get("CLI の版")
     if want and current != want:
+        if target.get("isolation_mode") == "eval-user":
+            return f"評価専用ユーザーの実行環境が、確かめたときと違う（CLI の版：記録 {want}・今 {current}）。確かめ直すまで送らない"
         return f"CLI の版が確かめたときと違う（記録 {want}・今 {current}）。確かめ直すまで送らない"
     return None

@@ -17,7 +17,7 @@ def cmd_new(a, root: Path) -> int:
 
 
 def cmd_approve(a, root: Path) -> int:
-    rec = council.approve(a.id, a.by, a.evidence, a.via, timeout=a.timeout)
+    rec = council.approve(a.id, a.by, a.evidence, a.via, timeout=a.timeout, valid_hours=a.valid_hours, root=root)
     who = ("Suzune で本人が承認（Face ID の署名つき。署名の確かめは Suzune のサーバー）" if rec["assurance"] == "suzune-signed"
            else "名前の指定だけ・本人確認ではない")
     print(f"承認を記録した：{rec['approved_by']} {rec['approved_at']}（{who}。"
@@ -32,7 +32,7 @@ def cmd_ask(a, root: Path) -> int:
 
 
 def cmd_status(a, root: Path) -> int:
-    s = council.status(a.id)
+    s = council.status(a.id, root)
     lim = s["limits"]
     print(f"議題 {s['id']}（進行役：{s['facilitator']}）\n承認：{s['approval']}\nSTOP：{'あり' if s['stop'] else 'なし'}\n"
           f"聞いた回：{s['rounds_done'] or 'なし'}（上限 {lim['max_rounds']}）\n"
@@ -45,7 +45,7 @@ def cmd_status(a, root: Path) -> int:
 
 
 def cmd_decide(a, root: Path) -> int:
-    print(council.decide(a.id, a.n, a.by, a.evidence, a.via, timeout=a.timeout))
+    print(council.decide(a.id, a.n, a.by, a.evidence, a.via, timeout=a.timeout, root=root))
     return 0
 
 
@@ -73,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--evidence", help="本人の承認の根拠の文（1 行・500 字まで）。本物の送り先に送るときは要る")
     p.add_argument("--via", choices=["suzune"], help="Suzune に聞く（環境変数 RUKA_SUZUNE_CMD）。署名の確かめは Suzune のサーバー側")
     p.add_argument("--timeout", type=int, default=council.SUZUNE_TIMEOUT, help="Suzune の返事を待つ秒（既定 3600）")
+    p.add_argument("--valid-hours", type=int, default=council.VALID_HOURS_DEFAULT,
+                   help=f"承認の有効期限（時間。既定 {council.VALID_HOURS_DEFAULT}、最大 {council.VALID_HOURS_MAX}。--via suzune の結びつけに入る）")
     k = sub.add_parser("ask", help="第 N 回を聞く")
     k.add_argument("id")
     k.add_argument("--round", type=int, required=True)
