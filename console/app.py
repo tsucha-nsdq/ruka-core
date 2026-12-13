@@ -20,7 +20,7 @@ if str(REPO) not in sys.path:
 
 from fastapi import FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
 from ruka_core import chat, context, council, project as rproject, share
 from console import devices
@@ -34,6 +34,10 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
+
+# 全部の道は /ruka-console の下。Cookie はポートで分かれない（同じホスト名の 443 番に別のサービスがある）ので、
+# Cookie ruka_device を Path=/ruka-console にして、ほかのサービスへ送られないようにする
+PREFIX = "/ruka-console"
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -78,8 +82,9 @@ def _host_ok(request: Request) -> bool:
 
 
 DEVICE_COOKIE = "ruka_device"
-DEVICE_FREE_GET = {"/", "/app.js", "/style.css", "/register", "/register.js"}      # 画面の静的ファイル（中身は何も返さない）
-DEVICE_FREE_POST = {"/api/devices/register"}
+DEVICE_FREE_GET = {PREFIX, PREFIX + "/", PREFIX + "/app.js", PREFIX + "/style.css", PREFIX + "/register",
+                   PREFIX + "/register.js", "/"}      # 画面の静的ファイル・入口の転送（中身は何も返さない）
+DEVICE_FREE_POST = {PREFIX + "/api/devices/register"}
 
 
 def _device_required() -> bool:
@@ -99,7 +104,7 @@ def _device_ok(request: Request) -> bool:
 @app.middleware("http")
 async def guard(request: Request, call_next):
     owner = os.environ.get("RUKA_CONSOLE_OWNER", "")
-    if request.url.path == "/healthz":
+    if request.url.path == PREFIX + "/healthz":
         resp = await call_next(request)
     elif not owner or request.headers.get("Tailscale-User-Login") != owner or not _host_ok(request):
         resp = JSONResponse({"error": "forbidden"}, status_code=403)
@@ -113,27 +118,33 @@ async def guard(request: Request, call_next):
     return resp
 
 
-@app.get("/healthz", response_class=PlainTextResponse)
+@app.get(PREFIX + "/healthz", response_class=PlainTextResponse)
 def healthz():
     return "ok"
 
 
 @app.get("/")
+@app.get(PREFIX)
+def root():
+    return RedirectResponse(PREFIX + "/", status_code=307)
+
+
+@app.get(PREFIX + "/")
 def index():
     return FileResponse(STATIC / "index.html", media_type="text/html; charset=utf-8")
 
 
-@app.get("/register")
+@app.get(PREFIX + "/register")
 def register_page():
     return FileResponse(STATIC / "register.html", media_type="text/html; charset=utf-8")
 
 
-@app.get("/register.js")
+@app.get(PREFIX + "/register.js")
 def register_js():
     return FileResponse(STATIC / "register.js", media_type="text/javascript; charset=utf-8")
 
 
-@app.post("/api/devices/register")
+@app.post(PREFIX + "/api/devices/register")
 async def register_device(request: Request):
     if request.headers.get("x-ruka-console") != "1" or not _origin_ok(request):
         return JSONResponse({"error": "forbidden"}, status_code=403)
@@ -152,17 +163,17 @@ async def register_device(request: Request):
     if token is None:
         return JSONResponse({"error": "forbidden", "message": "登録コードが違う・失効した・使用済み"}, status_code=403)
     resp = JSONResponse({"ok": True})
-    resp.set_cookie(DEVICE_COOKIE, token, max_age=180 * 24 * 3600, path="/", httponly=True, samesite="strict",
+    resp.set_cookie(DEVICE_COOKIE, token, max_age=devices.device_days() * 86400, path=PREFIX, httponly=True, samesite="strict",
                     secure=os.environ.get("RUKA_CONSOLE_ORIGIN", "").lower().startswith("https://"))
     return resp
 
 
-@app.get("/app.js")
+@app.get(PREFIX + "/app.js")
 def app_js():
     return FileResponse(STATIC / "app.js", media_type="text/javascript; charset=utf-8")
 
 
-@app.get("/style.css")
+@app.get(PREFIX + "/style.css")
 def style_css():
     return FileResponse(STATIC / "style.css", media_type="text/css; charset=utf-8")
 
@@ -195,7 +206,7 @@ def _chat_summary(sid: str, info: dict, msgs: list) -> dict:
             "messages": len(talk), "last_time": (msgs[-1].get("time") if msgs else info.get("created"))}
 
 
-@app.get("/api/chats")
+@app.get(PREFIX + "/api/chats")
 def chats():
     out = []
     for sid in allowed("chats"):
@@ -260,7 +271,7 @@ def _proposals(path: Path) -> list:
     return out
 
 
-@app.get("/api/chats/{sid}")
+@app.get(PREFIX + "/api/chats/{sid}")
 def chat_detail(sid: str):
     check_id("chats", sid)
     try:
@@ -311,7 +322,7 @@ def _agenda(aid: str):
         raise HTTPException(404)
 
 
-@app.get("/api/council")
+@app.get(PREFIX + "/api/council")
 def council_list():
     out = []
     for aid in allowed("council"):
@@ -335,7 +346,7 @@ def council_list():
     return out
 
 
-@app.get("/api/council/{aid}")
+@app.get(PREFIX + "/api/council/{aid}")
 def council_detail(aid: str):
     check_id("council", aid)
     d, ag = _agenda(aid)
@@ -354,7 +365,7 @@ PROJECT_DOC = "docs/00_overview/現在地と計画.md"
 FRONT_RE = re.compile(r"\A---\n(.*?)\n---\n?", re.S)
 
 
-@app.get("/api/project")
+@app.get(PREFIX + "/api/project")
 def project():
     hub = Path(os.path.expanduser(os.environ.get("RUKA_CONSOLE_HUB") or HUB_DEFAULT))
     raw = _read(hub / PROJECT_DOC)
@@ -387,7 +398,7 @@ def _git(*args: str) -> str:
 RUNNING_COMMIT = _git("rev-parse", "HEAD")      # 起動した時の HEAD（コードを変えたら起動し直す。console/README.md）
 
 
-@app.get("/api/status")
+@app.get(PREFIX + "/api/status")
 def status():
     policy = context.load_policy()
     targets = {name: {"enabled": t.get("enabled") is True, "verified": t.get("verified") is True,
@@ -528,7 +539,7 @@ def _result(sid: str, last: dict) -> JSONResponse:
     return _unknown()
 
 
-@app.post("/api/chats/{sid}/say")
+@app.post(PREFIX + "/api/chats/{sid}/say")
 async def say(sid: str, request: Request):
     if request.headers.get("x-ruka-console") != "1" or not _origin_ok(request):
         return JSONResponse({"error": "forbidden"}, status_code=403)
@@ -548,7 +559,7 @@ async def say(sid: str, request: Request):
     return await run_in_threadpool(_say_once, sid, text, key)
 
 
-@app.get("/api/chats/{sid}/say/{key}")
+@app.get(PREFIX + "/api/chats/{sid}/say/{key}")
 def say_status(sid: str, key: str):
     """送信の状態の照会。台帳を読むだけ（モデルは呼ばない・何も書かない）。"""
     check_id("chats", sid)

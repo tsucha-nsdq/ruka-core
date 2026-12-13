@@ -53,17 +53,17 @@ class ConsoleTest(unittest.TestCase):
 
     # 認証
     def test_auth(self):
-        for path in ("/", "/api/status", "/api/chats", "/api/council", "/app.js"):
+        for path in ("/ruka-console/", "/ruka-console/api/status", "/ruka-console/api/chats", "/ruka-console/api/council", "/ruka-console/app.js"):
             self.assertEqual(self.get(path, {}).status_code, 403, path)
             self.assertEqual(self.get(path, {"Tailscale-User-Login": "other@example.com"}).status_code, 403, path)
             self.assertEqual(self.get(path).status_code, 200, path)
 
     def test_no_owner_configured_denies(self):
         with mock.patch.dict(os.environ, {"RUKA_CONSOLE_OWNER": ""}):
-            self.assertEqual(self.get("/api/status", {"Tailscale-User-Login": ""}).status_code, 403)
+            self.assertEqual(self.get("/ruka-console/api/status", {"Tailscale-User-Login": ""}).status_code, 403)
 
     def test_healthz_open(self):
-        r = self.get("/healthz", {})
+        r = self.get("/ruka-console/healthz", {})
         self.assertEqual((r.status_code, r.text), (200, "ok"))
 
     # 書き込みの口は say と、端末の登録（モデルを呼ばない）の 2 つだけ
@@ -74,36 +74,36 @@ class ConsoleTest(unittest.TestCase):
         for r in routes:
             if not set(r.methods) <= {"GET", "HEAD"}:
                 writes.append((r.path, tuple(sorted(r.methods))))
-        self.assertEqual(sorted(writes), [("/api/chats/{sid}/say", ("POST",)), ("/api/devices/register", ("POST",))])
-        self.assertEqual(self.client.post("/api/chats", headers=H).status_code, 405)
-        self.assertEqual(self.client.delete("/api/chats/c1", headers=H).status_code, 405)
-        self.assertEqual(self.client.put("/api/chats/c1/say", headers=H).status_code, 405)
+        self.assertEqual(sorted(writes), [("/ruka-console/api/chats/{sid}/say", ("POST",)), ("/ruka-console/api/devices/register", ("POST",))])
+        self.assertEqual(self.client.post("/ruka-console/api/chats", headers=H).status_code, 405)
+        self.assertEqual(self.client.delete("/ruka-console/api/chats/c1", headers=H).status_code, 405)
+        self.assertEqual(self.client.put("/ruka-console/api/chats/c1/say", headers=H).status_code, 405)
 
     # 許可リスト
     def test_allowlist(self):
-        self.assertEqual([c["id"] for c in self.get("/api/chats").json()], ["c1"])
-        self.assertEqual(self.get("/api/chats/c1").status_code, 200)
-        self.assertEqual(self.get("/api/chats/secret-chat").status_code, 404)
-        self.assertEqual([c["id"] for c in self.get("/api/council").json()], ["a1"])
-        self.assertEqual(self.get("/api/council/a1").status_code, 200)
-        self.assertEqual(self.get("/api/council/a2").status_code, 404)
+        self.assertEqual([c["id"] for c in self.get("/ruka-console/api/chats").json()], ["c1"])
+        self.assertEqual(self.get("/ruka-console/api/chats/c1").status_code, 200)
+        self.assertEqual(self.get("/ruka-console/api/chats/secret-chat").status_code, 404)
+        self.assertEqual([c["id"] for c in self.get("/ruka-console/api/council").json()], ["a1"])
+        self.assertEqual(self.get("/ruka-console/api/council/a1").status_code, 200)
+        self.assertEqual(self.get("/ruka-console/api/council/a2").status_code, 404)
 
     def test_empty_or_missing_allowlist_shows_nothing(self):
         for data in ({"chats": [], "council": []}, {}, {"chats": "c1"}):
             self.allow(data)
-            self.assertEqual(self.get("/api/chats").json(), [])
-            self.assertEqual(self.get("/api/council").json(), [])
-            self.assertEqual(self.get("/api/chats/c1").status_code, 404)
+            self.assertEqual(self.get("/ruka-console/api/chats").json(), [])
+            self.assertEqual(self.get("/ruka-console/api/council").json(), [])
+            self.assertEqual(self.get("/ruka-console/api/chats/c1").status_code, 404)
         (self.tmp / "console" / "allow.json").unlink()
-        self.assertEqual(self.get("/api/chats").json(), [])
-        self.assertEqual(self.get("/api/council/a1").status_code, 404)
+        self.assertEqual(self.get("/ruka-console/api/chats").json(), [])
+        self.assertEqual(self.get("/ruka-console/api/council/a1").status_code, 404)
 
     def test_id_shape(self):
         self.allow({"chats": ["c1", "../c1", "a/b"], "council": ["a1"]})
         for bad in ("..", "%2e%2e", "c1%2f..", "a%2fb", "c1.json", "x" * 65, "c 1"):
-            self.assertEqual(self.get("/api/chats/" + bad).status_code, 404, bad)
-            self.assertEqual(self.get("/api/council/" + bad).status_code, 404, bad)
-        self.assertEqual([c["id"] for c in self.get("/api/chats").json()], ["c1"])  # 形の悪い id は一覧にも出ない
+            self.assertEqual(self.get("/ruka-console/api/chats/" + bad).status_code, 404, bad)
+            self.assertEqual(self.get("/ruka-console/api/council/" + bad).status_code, 404, bad)
+        self.assertEqual([c["id"] for c in self.get("/ruka-console/api/chats").json()], ["c1"])  # 形の悪い id は一覧にも出ない
 
     # 中身
     def test_chat_detail(self):
@@ -116,9 +116,9 @@ class ConsoleTest(unittest.TestCase):
         dd = chat.session_dir("c1") / "summary-drafts"
         dd.mkdir()
         (dd / "20261214-120000-abcd.json").write_text(json.dumps({"decided": ["秘密の下書き本文"]}), encoding="utf-8")
-        lst = self.get("/api/chats").json()[0]
+        lst = self.get("/ruka-console/api/chats").json()[0]
         self.assertEqual((lst["messages"], lst["role"], lst["target"]), (2, "work", "mock"))
-        d = self.get("/api/chats/c1").json()
+        d = self.get("/ruka-console/api/chats/c1").json()
         self.assertEqual([m["text"] for m in d["messages_list"]], ["<b>やあ</b>", "うん"])
         self.assertEqual(d["summary"]["text"], "要約本文")
         self.assertEqual(d["drafts"], "下書き 1 件")
@@ -128,16 +128,16 @@ class ConsoleTest(unittest.TestCase):
         d = council.agenda_dir("a1")
         (d / "answers" / "round-1").mkdir()
         (d / "answers" / "round-1" / "x.txt").write_text("原文です", encoding="utf-8")
-        lst = self.get("/api/council").json()[0]
+        lst = self.get("/ruka-console/api/council").json()[0]
         self.assertEqual(len(lst["question"]), 80)
         self.assertFalse(lst["stop"])
-        det = self.get("/api/council/a1").json()
+        det = self.get("/ruka-console/api/council/a1").json()
         self.assertEqual(det["answers"]["round-1"]["x"], "原文です")
         self.assertIn("議事録", det["transcript"])
         self.assertIn("決めごとの案", det["decisions"])
 
     def test_status_only_flags(self):
-        s = self.get("/api/status").json()
+        s = self.get("/ruka-console/api/status").json()
         self.assertIn("mock", s["targets"])
         for t in s["targets"].values():
             self.assertEqual(set(t), {"enabled", "verified", "isolation_verified"})
@@ -147,7 +147,7 @@ class ConsoleTest(unittest.TestCase):
 
     # ヘッダー
     def test_security_headers(self):
-        for path, hdr in (("/api/status", H), ("/api/status", {}), ("/healthz", {}), ("/", H), ("/api/chats/nope", H)):
+        for path, hdr in (("/ruka-console/api/status", H), ("/ruka-console/api/status", {}), ("/ruka-console/healthz", {}), ("/ruka-console/", H), ("/ruka-console/api/chats/nope", H)):
             r = self.get(path, hdr)
             self.assertEqual(r.headers["cache-control"], "no-store", path)
             self.assertEqual(r.headers["content-security-policy"],
@@ -185,18 +185,18 @@ class ConsoleTest(unittest.TestCase):
 
     def test_project_api(self):
         self.hub('---\ntitle: "x"\nlast_updated: 2026-12-14\n---\n# 見出し\n\n| a | b |\n|---|---|\n| 1 | **2** |\n')
-        d = self.get("/api/project").json()
+        d = self.get("/ruka-console/api/project").json()
         self.assertEqual((d["blocked"], d["last_updated"], d["verified"]), (False, "2026-12-14", None))
         self.assertIn("| 1 | **2** |", d["text"])
         self.assertNotIn("title:", d["text"])
         self.hub('---\nlast_updated: 2026-12-14\nverified: 2026-12-10\n---\n本文\n')
-        d = self.get("/api/project").json()
+        d = self.get("/ruka-console/api/project").json()
         self.assertEqual((d["last_updated"], d["verified"]), ("2026-12-14", "2026-12-10"))
 
     def test_project_blocked_and_off_sections(self):
         key = "sk-ant-api03-" + "A" * 40
         self.hub(f"---\nlast_updated: 2026-12-13\n---\n本文 {key}\n")
-        r = self.get("/api/project")
+        r = self.get("/ruka-console/api/project")
         self.assertEqual(r.status_code, 200)
         d = r.json()
         self.assertTrue(d["blocked"])
@@ -204,22 +204,22 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(d["last_updated"], "2026-12-13")
         self.assertNotIn(key, r.text)
         self.hub(f"---\nlast_updated: 2026-12-13\n---\n公開\n%%share:off%%\n{key}\n%%share:on%%\n")
-        d = self.get("/api/project").json()
+        d = self.get("/ruka-console/api/project").json()
         self.assertFalse(d["blocked"])
         self.assertNotIn(key, d["text"])
         self.hub("---\nlast_updated: 2026-12-13\n---\n%%share:off%%\n開きっぱなし\n")
-        self.assertTrue(self.get("/api/project").json()["blocked"])
+        self.assertTrue(self.get("/ruka-console/api/project").json()["blocked"])
 
     def test_project_missing_404_and_auth(self):
         with mock.patch.dict(os.environ, {"RUKA_CONSOLE_HUB": str(self.tmp / "nohub")}):
-            self.assertEqual(self.get("/api/project").status_code, 404)
-        self.assertEqual(self.get("/api/project", {}).status_code, 403)
+            self.assertEqual(self.get("/ruka-console/api/project").status_code, 404)
+        self.assertEqual(self.get("/ruka-console/api/project", {}).status_code, 403)
 
     def test_council_list_readable(self):
         d = council.agenda_dir("a1")
         (d / "decisions.md").write_text("# 決めごとの案\n\n1. " + "あ" * 200 + "\n承認：つーちゃ 2026-12-14（名前の指定）\n", encoding="utf-8")
         (d / "open.md").write_text("# 割れたまま\n- 一つ目\n- 二つ目\n", encoding="utf-8")
-        row = self.get("/api/council").json()[0]
+        row = self.get("/ruka-console/api/council").json()[0]
         self.assertEqual((len(row["conclusion"]), row["conclusion_approved"], row["open_count"]), (120, True, 2))
         self.assertEqual(row["yen"], round(row["yen"], 2))
 
@@ -229,8 +229,8 @@ class ConsoleTest(unittest.TestCase):
         (d / "ledger.jsonl").write_text(json.dumps({"yen": 0.123456, "status": "ok"}) + "\n", encoding="utf-8")
         with mock.patch.object(council, "status", return_value={"approval": "x", "rounds_done": [1], "calls": 1,
                                                                 "yen": 0.123456, "stop": False}):
-            self.assertEqual(self.get("/api/council").json()[0]["yen"], 0.12)
-        det = self.get("/api/council/a1")
+            self.assertEqual(self.get("/ruka-console/api/council").json()[0]["yen"], 0.12)
+        det = self.get("/ruka-console/api/council/a1")
         self.assertNotIn("/Users/", det.text)
         self.assertIn("~/work/x.txt", det.json()["transcript"])
 
@@ -246,7 +246,7 @@ class ConsoleTest(unittest.TestCase):
         mp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
         (chat.session_dir("c1") / "proposals.jsonl").write_text(
             json.dumps({"time": "t3", "text": "<i>変更案</i>"}, ensure_ascii=False) + "\nbroken\n", encoding="utf-8")
-        d = self.get("/api/chats/c1").json()
+        d = self.get("/ruka-console/api/chats/c1").json()
         self.assertEqual((d["last_model"], d["verified_oldest"], d["updated_newest"], d["verified_missing"]),
                          ("m-new", "2026-12-09", "2026-12-14", 1))
         self.assertEqual([m["citations"] for m in d["messages_list"]], [0, 0, 3])
@@ -255,7 +255,7 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(d["proposals"], [{"time": "t3", "text": "<i>変更案</i>"}])
 
     def test_chat_without_pack(self):
-        d = self.get("/api/chats/c1").json()
+        d = self.get("/ruka-console/api/chats/c1").json()
         self.assertEqual((d["last_model"], d["verified_oldest"], d["proposals"]), (None, None, []))
 
     def test_frontend_tab_order(self):
@@ -313,7 +313,7 @@ class SayTest(unittest.TestCase):
         self.addCleanup(pt.stop)
 
     def post(self, sid="pj", body=None, headers=SAY_H):
-        return self.client.post(f"/api/chats/{sid}/say", json=body if body is not None else
+        return self.client.post(f"/ruka-console/api/chats/{sid}/say", json=body if body is not None else
                                 {"text": "今どこ？", "key": "key-0001-aaaa"}, headers=headers)
 
     # 認証
@@ -334,7 +334,7 @@ class SayTest(unittest.TestCase):
         """env が無いとき：Host は 127.0.0.1:ポート／localhost:ポート だけ。Origin はスキーム・ホスト・ポートまで一致。"""
         n = iter(range(100))
         ok = lambda base, origin: self.client.post(      # noqa: E731
-            base + "/api/chats/pj/say", json={"text": "x", "key": f"key-host-{next(n):04d}"},
+            base + "/ruka-console/api/chats/pj/say", json={"text": "x", "key": f"key-host-{next(n):04d}"},
             headers={**SAY_H, "Origin": origin}).status_code
         self.assertEqual(ok("http://localhost:8765", "http://localhost:8765"), 200)
         self.assertEqual(ok("http://localhost:8765", "http://127.0.0.1:8765"), 200)
@@ -350,7 +350,7 @@ class SayTest(unittest.TestCase):
         base = "https://console.example.ts.net"
         n = iter(range(100))
         ok = lambda url, origin: self.client.post(      # noqa: E731
-            url + "/api/chats/pj/say", json={"text": "x", "key": f"key-orig-{next(n):04d}"},
+            url + "/ruka-console/api/chats/pj/say", json={"text": "x", "key": f"key-orig-{next(n):04d}"},
             headers={**SAY_H, "Origin": origin}).status_code
         self.assertEqual(self.post().status_code, 403)                                                       # env が優先（Host も Origin も違う）
         self.assertEqual(ok(base, base), 200)
@@ -360,15 +360,15 @@ class SayTest(unittest.TestCase):
 
     def test_host_checked_on_get_too(self):
         """DNS rebinding：GET でも Host を確かめる（資料・会話を読ませない）。healthz だけは対象外。"""
-        for path in ("/", "/api/chats", "/api/chats/pj", "/api/status", "/api/chats/pj/say/key-0001-aaaa", "/app.js"):
+        for path in ("/ruka-console/", "/ruka-console/api/chats", "/ruka-console/api/chats/pj", "/ruka-console/api/status", "/ruka-console/api/chats/pj/say/key-0001-aaaa", "/ruka-console/app.js"):
             self.assertEqual(self.client.get("http://evil.example:8765" + path, headers=H).status_code, 403, path)
             self.assertEqual(self.client.get("http://127.0.0.1.evil.example:8765" + path, headers=H).status_code, 403, path)
             self.assertEqual(self.client.get("http://127.0.0.1" + path, headers=H).status_code, 403, path)      # ポート無し
             self.assertNotEqual(self.client.get("http://localhost:8765" + path, headers=H).status_code, 403, path)
         os.environ["RUKA_CONSOLE_ORIGIN"] = "https://console.example.ts.net"
-        self.assertEqual(self.client.get("http://127.0.0.1:8765/api/chats", headers=H).status_code, 403)
-        self.assertEqual(self.client.get("https://console.example.ts.net/api/chats", headers=H).status_code, 200)
-        self.assertEqual(self.client.get("http://evil.example/healthz").status_code, 200)
+        self.assertEqual(self.client.get("http://127.0.0.1:8765/ruka-console/api/chats", headers=H).status_code, 403)
+        self.assertEqual(self.client.get("https://console.example.ts.net/ruka-console/api/chats", headers=H).status_code, 200)
+        self.assertEqual(self.client.get("http://evil.example/ruka-console/healthz").status_code, 200)
 
     # 書ける会話
     def test_not_allowed_or_no_project(self):
@@ -399,7 +399,7 @@ class SayTest(unittest.TestCase):
         self.assertEqual(rep["answer_check"], {"citations": 1, "unknown_sources": [], "proposals": 1})
         self.assertEqual(j["proposals"], [{"kind": "変更案", "text": "変更案：計画を直す。", "status": "案（未決定）"}])
         self.assertIn("［出典 S1：現在地と計画", self.calls[0][0])            # パックが system に入った
-        d = self.client.get("/api/chats/pj", headers=H).json()
+        d = self.client.get("/ruka-console/api/chats/pj", headers=H).json()
         self.assertEqual([m["citations"] for m in d["messages_list"]], [0, 1])
         self.assertEqual(d["proposals"][0]["text"], "変更案：計画を直す。")
         self.assertEqual(d["verified_oldest"], "2026-12-14")
@@ -594,7 +594,7 @@ class InquiryTest(unittest.TestCase):
         self.addCleanup(pt.stop)
 
     def inquire(self, key="key-0001-aaaa", sid="pj", headers=H):
-        return self.client.get(f"/api/chats/{sid}/say/{key}", headers=headers)
+        return self.client.get(f"/ruka-console/api/chats/{sid}/say/{key}", headers=headers)
 
     def ledger(self, sid="pj"):
         f = chat.session_dir(sid) / "say-keys.jsonl"
@@ -725,9 +725,9 @@ class InquiryTest(unittest.TestCase):
 
     def test_inquiry_is_not_a_write_route(self):
         for r in console_app.app.routes:
-            if getattr(r, "path", "") == "/api/chats/{sid}/say/{key}":
+            if getattr(r, "path", "") == "/ruka-console/api/chats/{sid}/say/{key}":
                 self.assertLessEqual(set(r.methods), {"GET", "HEAD"})
-        self.assertEqual(self.client.post("/api/chats/pj/say/key-0001-aaaa", headers=SAY_H).status_code, 405)
+        self.assertEqual(self.client.post("/ruka-console/api/chats/pj/say/key-0001-aaaa", headers=SAY_H).status_code, 405)
 
     def test_concurrent_same_key_calls_model_once(self):
         def slow(self_, system, user):
@@ -782,7 +782,7 @@ class InquiryTest(unittest.TestCase):
         self.post()
         doc = self.tmp / "hub/docs/00_overview/現在地と計画.md"
         sha_then = hashlib.sha256(doc.read_bytes()).hexdigest()
-        d = self.get("/api/chats/pj").json()
+        d = self.get("/ruka-console/api/chats/pj").json()
         reply = d["messages_list"][-1]
         src = reply["sources"][0]
         self.assertEqual((src["id"], src["sha256"]), ("S1", sha_then))
@@ -790,13 +790,13 @@ class InquiryTest(unittest.TestCase):
         self.assertEqual(d["messages_list"][0]["sources"], [])                     # つーちゃの発言には無い
         self.assertEqual(d["current_sha256"], {src["path"]: sha_then})
         doc.write_text(doc.read_text(encoding="utf-8") + "\n変えた。\n", encoding="utf-8")
-        d2 = self.get("/api/chats/pj").json()
+        d2 = self.get("/ruka-console/api/chats/pj").json()
         self.assertEqual(d2["messages_list"][-1]["sources"][0]["sha256"], sha_then)          # 返事の行は当時のまま
         now = d2["current_sha256"][src["path"]]
         self.assertNotEqual(now, sha_then)                                                   # 今の資料は違う → 画面が「変わった」と出す
         self.assertEqual(now, hashlib.sha256(doc.read_bytes()).hexdigest())
         doc.unlink()
-        self.assertIsNone(self.get("/api/chats/pj").json()["current_sha256"][src["path"]])   # 読めない
+        self.assertIsNone(self.get("/ruka-console/api/chats/pj").json()["current_sha256"][src["path"]])   # 読めない
 
 
 def _free_port() -> int:
@@ -872,7 +872,7 @@ class PlaywrightXssTest(unittest.TestCase):
     def test_dangerous_reply_stays_text(self):
         env = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(PW_HOME / "browsers")}
         r = subprocess.run([str(PW_PY), str(Path(__file__).with_name("pw_driver.py")),
-                            f"http://127.0.0.1:{self.port}/", OWNER],
+                            f"http://127.0.0.1:{self.port}/ruka-console/", OWNER],
                            capture_output=True, text=True, timeout=120, env=env)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         out = json.loads(r.stdout.strip().splitlines()[-1])
@@ -913,7 +913,7 @@ class PlaywrightUnknownTest(unittest.TestCase):
         env = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(PW_HOME / "browsers")}
         with mock.patch.object(adapters.MockAdapter, "ask", ask):
             r = subprocess.run([str(PW_PY), str(Path(__file__).with_name("pw_unknown.py")),
-                                f"http://127.0.0.1:{self.port}/", OWNER],
+                                f"http://127.0.0.1:{self.port}/ruka-console/", OWNER],
                                capture_output=True, text=True, timeout=120, env=env)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         out = json.loads(r.stdout.strip().splitlines()[-1])
@@ -949,7 +949,7 @@ class PlaywrightMultiChatTest(unittest.TestCase):
         env = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(PW_HOME / "browsers")}
         with mock.patch.object(adapters.MockAdapter, "ask", ask):
             r = subprocess.run([str(PW_PY), str(Path(__file__).with_name("pw_multi.py")),
-                                f"http://127.0.0.1:{self.port}/", OWNER],
+                                f"http://127.0.0.1:{self.port}/ruka-console/", OWNER],
                                capture_output=True, text=True, timeout=180, env=env)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         out = json.loads(r.stdout.strip().splitlines()[-1])
@@ -992,7 +992,7 @@ class PlaywrightLayoutTest(unittest.TestCase):
     def test_send_button_visible_and_clickable(self):
         env = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(PW_HOME / "browsers")}
         r = subprocess.run([str(PW_PY), str(Path(__file__).with_name("pw_layout.py")),
-                            f"http://127.0.0.1:{self.port}/", OWNER],
+                            f"http://127.0.0.1:{self.port}/ruka-console/", OWNER],
                            capture_output=True, text=True, timeout=180, env=env)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         out = json.loads(r.stdout.strip().splitlines()[-1])

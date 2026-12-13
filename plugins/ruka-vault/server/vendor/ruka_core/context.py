@@ -78,9 +78,15 @@ LOCAL_OVERLAY_KEYS = {"enabled": bool, "verified": bool, "isolation_verified": b
                       "isolation_record": dict, "project_ok": bool}
 
 
+LOCAL_SCOPE = "console"
+
+
 def _apply_local(policy: dict) -> dict:
     path = os.environ.get("RUKA_POLICY_LOCAL")
     if not path:
+        return policy
+    if os.environ.get("RUKA_POLICY_SCOPE") != LOCAL_SCOPE:       # Console の常駐（deploy/console/run.sh）だけが付ける。評価・Council・開発の実行は重ねない
+        print(f"RUKA_POLICY_LOCAL: RUKA_POLICY_SCOPE={LOCAL_SCOPE} のプロセスではないので重ねない", file=sys.stderr)
         return policy
     p = Path(path)
     try:
@@ -95,8 +101,11 @@ def _apply_local(policy: dict) -> dict:
         raise PolicyLocalError("RUKA_POLICY_LOCAL が JSON として読めない") from None
     if not isinstance(local, dict):
         raise PolicyLocalError("RUKA_POLICY_LOCAL の形が違う（{\"targets\": {名前: {...}}}）")
+    if local.get("scope") != LOCAL_SCOPE:
+        print(f"RUKA_POLICY_LOCAL: ファイルに \"scope\": \"{LOCAL_SCOPE}\" が無いので重ねない", file=sys.stderr)
+        return policy
     for k in local:
-        if k != "targets":
+        if k not in ("targets", "scope"):
             print(f"RUKA_POLICY_LOCAL: キー {k!r} は重ねない（無視）", file=sys.stderr)
     targets = local.get("targets", {})
     if not isinstance(targets, dict):
