@@ -1,12 +1,16 @@
-"""Ruka Console 第 1 段（見るだけ）。127.0.0.1 だけで待つ薄い Gateway。GET・HEAD だけ。書き込みの口は無い。
+"""Ruka Console。127.0.0.1 だけで待つ薄い Gateway。GET・HEAD と、書き込みの口は POST /api/chats/{sid}/say の 1 つだけ（段 C）。
 
 正本は ruka-chat・ruka-council の既存のフォルダ。ここは台帳も写しも持たず、許可リストにある分だけ読んで返す。
 """
+import fcntl
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import time
+from urllib.parse import urlsplit
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -14,9 +18,10 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from fastapi import FastAPI, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 
-from ruka_core import chat, context, council, share
+from ruka_core import chat, context, council, project as rproject, share
 
 STATIC = Path(__file__).resolve().parent / "static"
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -129,16 +134,14 @@ def _sources(m: dict) -> list:
     return [x for x in src if isinstance(x, dict)] if isinstance(src, list) else []
 
 
-def _uncited(check) -> int:
-    """answer_check の「出典が無い数」。形が違えば 0（出さない）。"""
+def _cite_info(check) -> dict:
+    """answer_check から画面に出す数（出典の印の数・パックに無い印）。形が違えば 0。正確さの判定には使わない。"""
     if not isinstance(check, dict):
-        return 0
-    def count(v):
-        n = len(v) if isinstance(v, list) else v
-        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
-    if "facts_without_source" in check or "unknown_sources" in check:   # ruka_core.project.check_answer の形
-        return count(check.get("facts_without_source")) + count(check.get("unknown_sources"))
-    return count(check.get("uncited_numbers", check.get("uncited")))
+        return {"citations": 0, "unknown_sources": []}
+    n = check.get("citations")
+    unk = check.get("unknown_sources")
+    return {"citations": n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0,
+            "unknown_sources": [x for x in unk if isinstance(x, str)] if isinstance(unk, list) else []}
 
 
 def _proposals(path: Path) -> list:
@@ -177,15 +180,19 @@ def chat_detail(sid: str):
     talk = [m for m in msgs if not chat.is_summary(m)]
     replies = [m for m in talk if m.get("model")]
     last = replies[-1] if replies else None
-    dates = [x.get("last_updated") for x in (_sources(last) if last else [])]
-    dates = [x for x in dates if isinstance(x, str) and x]
+    srcs = _sources(last) if last else []
+    verified = [x.get("verified") for x in srcs if isinstance(x.get("verified"), str) and x.get("verified")]
+    updated = [x.get("updated") or x.get("last_updated") for x in srcs]
+    updated = [x for x in updated if isinstance(x, str) and x]
     return {**_chat_summary(sid, info, msgs),
             "last_model": (last.get("model") if last else None),
-            "pack_oldest": (min(dates) if dates else None),
+            "verified_oldest": (min(verified) if verified else None),
+            "verified_missing": sum(1 for x in srcs if not x.get("verified")),
+            "updated_newest": (max(updated) if updated else None),
             "proposals": _proposals(chat.session_dir(sid) / "proposals.jsonl"),
             "messages_list": [{"seq": m.get("seq"), "speaker": m.get("speaker"), "model": m.get("model", ""),
                                "time": m.get("time"), "text": m.get("text", ""),
-                               "uncited": _uncited(m.get("answer_check"))}
+                               **_cite_info(m.get("answer_check"))}
                               for m in talk],
             "summary": ({"text": summ.get("text", ""), "covers_from": summ.get("covers_from"),
                          "covers_until": summ.get("covers_until"), "approved_by": summ.get("approved_by"),
@@ -255,14 +262,17 @@ def project():
     lu = re.search(r"^last_updated:\s*(\S+)\s*$", front, re.M)
     day = lu.group(1).strip("\"'") if lu else ""
     last_updated = day if DATE_RE.fullmatch(day) else None
+    vf = re.search(r"^verified:\s*(\S+)\s*$", front, re.M)
+    vday = vf.group(1).strip("\"'") if vf else ""
+    verified = vday if DATE_RE.fullmatch(vday) else None
     try:
         body, _ = share.strip_sections(body, PROJECT_DOC)
         hits = share.scan_text(body) or share.scan_text(front)
     except share.ShareError:
         hits = [(0, "unclosed")]
     if hits:
-        return {"blocked": True, "last_updated": last_updated, "text": None, "message": "検査に当たったので表示しない"}
-    return {"blocked": False, "last_updated": last_updated, "text": _tilde(body), "message": None}
+        return {"blocked": True, "last_updated": last_updated, "verified": verified, "text": None, "message": "検査に当たったので表示しない"}
+    return {"blocked": False, "last_updated": last_updated, "verified": verified, "text": _tilde(body), "message": None}
 
 
 def _git(*args: str) -> str:
@@ -287,3 +297,153 @@ def status():
     except (OSError, IndexError, ValueError):
         pass
     return {"targets": targets, "head": _git("rev-parse", "HEAD"), "merge_gate": gate}
+
+
+# ---- 段 C：Console から話す（書き込みの道は、これ 1 つだけ） ----
+
+KEY_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
+MAX_SAY_CHARS = 8000
+PENDING_SECONDS = 600           # 受付のまま、これを超えたら成否「不明」（自動で再試行しない）
+KEY_STATUSES = ("受付", "完了", "失敗", "不明")
+
+
+def _origin_ok(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    if not origin:
+        return False
+    want = os.environ.get("RUKA_CONSOLE_ORIGIN", "")
+    if want:
+        return origin.rstrip("/") == want.rstrip("/")
+    host = request.headers.get("host", "")
+    return bool(host) and urlsplit(origin).netloc == host
+
+
+def _keys_path(sid: str) -> Path:
+    return chat.session_dir(sid) / "say-keys.jsonl"
+
+
+def _append_key_row(fd: int, row: dict) -> None:
+    os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def _key_rows(fd: int) -> list:
+    os.lseek(fd, 0, os.SEEK_SET)
+    raw = b""
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        raw += chunk
+    rows = []
+    for line in raw.decode("utf-8", "replace").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            rows.append(r)
+    return rows
+
+
+def _open_keys(sid: str) -> int:
+    fd = os.open(_keys_path(sid), os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+    os.fchmod(fd, 0o600)
+    return fd
+
+
+def _record(sid: str, row: dict) -> None:
+    fd = _open_keys(sid)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _append_key_row(fd, {**row, "time": time.time()})
+    finally:
+        os.close(fd)
+
+
+def _safe_msg(e: Exception) -> str:
+    """止めた理由。秘密らしい並びが混ざるなら出さない（秘密の値・パックの中身は元々入らない）。"""
+    msg = str(e)[:200]
+    return "送らなかった（関所で止めた）" if context.scan_secrets(msg) else msg
+
+
+def _result(sid: str, last: dict) -> JSONResponse:
+    st = last.get("status")
+    if st == "完了":
+        seq = last.get("seq")
+        rep = next((m for m in chat.read_messages(sid) if m.get("seq") == seq and m.get("speaker") == chat.BOT), None)
+        if rep is None:
+            return JSONResponse({"status": "不明", "message": "完了の記録はあるが、返事の行が見つからない。再送しない"})
+        pack = rep.get("pack") if isinstance(rep.get("pack"), dict) else {}
+        props = [{**p, "status": "案（未決定）"} for p in rproject.extract_proposals(rep.get("text", ""))]
+        return JSONResponse({"status": "完了",
+                             "reply": {"seq": seq, "time": rep.get("time"), "speaker": rep.get("speaker"),
+                                       "model": rep.get("model", ""), "text": rep.get("text", ""),
+                                       "sources": pack.get("sources", []), "answer_check": rep.get("answer_check")},
+                             "proposals": props})
+    if st == "受付":
+        return JSONResponse({"status": "受付", "message": "処理中"}, status_code=202)
+    if st == "失敗":
+        return JSONResponse({"status": "失敗", "message": last.get("message", "")}, status_code=422)
+    return JSONResponse({"status": "不明", "message": "成否が分からない。自動では再送しない。新しいキーで送り直す"})
+
+
+@app.post("/api/chats/{sid}/say")
+async def say(sid: str, request: Request):
+    if request.headers.get("x-ruka-console") != "1" or not _origin_ok(request):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    check_id("chats", sid)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON ではない")
+    text = body.get("text") if isinstance(body, dict) else None
+    key = body.get("key") if isinstance(body, dict) else None
+    target = body.get("target") if isinstance(body, dict) else None
+    if not (isinstance(text, str) and text.strip() and len(text) <= MAX_SAY_CHARS):
+        raise HTTPException(400, f"text が空か長すぎる（{MAX_SAY_CHARS} 字まで）")
+    if not (isinstance(key, str) and KEY_RE.fullmatch(key)):
+        raise HTTPException(400, "key の形が違う")
+    if target is not None and not (isinstance(target, str) and ID_RE.fullmatch(target)):
+        raise HTTPException(400, "target の形が違う")
+    return await run_in_threadpool(_say_once, sid, text, key, target)
+
+
+def _say_once(sid: str, text: str, key: str, target):
+    try:
+        info = chat.load_session(sid)
+    except (chat.ChatError, OSError, ValueError):
+        raise HTTPException(404)
+    if not info.get("project"):
+        raise HTTPException(403, "project の無い会話には書けない")
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    fd = _open_keys(sid)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        mine = [r for r in _key_rows(fd) if r.get("key") == key]
+        if mine:
+            if any(r.get("sha256") != digest for r in mine):
+                raise HTTPException(409, "同じキーで違う本文は送れない")
+            last = mine[-1]
+            if last.get("status") == "受付" and time.time() - float(last.get("time") or 0) > PENDING_SECONDS:
+                last = {**last, "status": "不明"}
+                _append_key_row(fd, {**last, "time": time.time()})
+            return _result(sid, last)
+        _append_key_row(fd, {"key": key, "sha256": digest, "status": "受付", "seq": None, "time": time.time()})
+    finally:
+        os.close(fd)                                          # 閉じれば鍵も外れる（処理中は鍵を持たない）
+    try:
+        policy = context.load_policy()
+        name = target or info["target"]
+        tgt = policy["targets"].get(name)
+        send = bool(tgt) and not chat._is_mock(tgt)           # 送り先が mock 以外なら True（policy の関所が最後の門）
+        reply = chat.say(sid, text, target=target, send=send)
+    except chat.ChatError as e:                               # 送る前に止めた（モデルは呼んでいない）
+        msg = _safe_msg(e)
+        _record(sid, {"key": key, "sha256": digest, "status": "失敗", "seq": None, "message": msg})
+        return JSONResponse({"status": "失敗", "message": msg}, status_code=422)
+    except Exception:                                         # noqa: BLE001  成否が分からない。本文は出さず、再試行しない
+        _record(sid, {"key": key, "sha256": digest, "status": "不明", "seq": None})
+        return JSONResponse({"status": "不明", "message": "成否が分からない。自動では再送しない。新しいキーで送り直す"},
+                            status_code=502)
+    _record(sid, {"key": key, "sha256": digest, "status": "完了", "seq": reply["seq"]})
+    return _result(sid, {"status": "完了", "seq": reply["seq"]})

@@ -1,5 +1,5 @@
 "use strict";
-// 見るだけ。表示はすべて textContent（LLM の出力・議事録をそのまま HTML にしない）。15 秒ごとに取り直す。
+// 見る画面と、会話の下の入力欄（POST は say の 1 つだけ）。表示はすべて textContent（LLM の出力・議事録をそのまま HTML にしない）。15 秒ごとに取り直す。
 let view = "chats";
 let current = null;
 
@@ -98,7 +98,7 @@ async function renderProject() {
   const p = await get("/api/project");
   clear(detail);
   detail.appendChild(el("h2", "", "プロジェクト：Ruka Core"));
-  detail.appendChild(el("p", "meta", "確認日 " + (p.last_updated || "不明")));
+  detail.appendChild(el("p", "meta", "確認日（verified） " + (p.verified || "なし") + "　／　更新日 " + (p.last_updated || "不明")));
   if (p.blocked) detail.appendChild(el("p", "note", p.message));
   else detail.appendChild(renderMarkdown(p.text));
 }
@@ -156,6 +156,7 @@ async function renderList() {
     });
     if (!current && view === "chats" && rows.length) current = rows[0].id;
     if (current) renderDetail();
+    updateCompose();
   } catch (e) {
     clear(list);
     list.appendChild(el("p", "empty", "読み込めませんでした（" + e.message + "）"));
@@ -164,6 +165,7 @@ async function renderList() {
 
 async function renderDetail() {
   const detail = document.getElementById("detail");
+  updateCompose();
   if (view === "status" || view === "project" || !current) return;
   try {
     const d = await get((view === "chats" ? "/api/chats/" : "/api/council/") + encodeURIComponent(current));
@@ -172,7 +174,11 @@ async function renderDetail() {
     if (view === "chats") {
       const strip = el("div", "strip");
       strip.appendChild(el("span", "", "今のモデル：" + (d.last_model || "（まだ返事なし）") + " → " + d.target));
-      if (d.pack_oldest) strip.appendChild(el("span", "", "資料の確認日時（いちばん古い）：" + d.pack_oldest));
+      if (d.updated_newest || d.verified_oldest || d.verified_missing) {
+        strip.appendChild(el("span", "", "資料の確認日（いちばん古い）：" + (d.verified_oldest || "なし") +
+          (d.verified_missing ? "（確認日なし " + d.verified_missing + " 件）" : "")));
+        strip.appendChild(el("span", "", "更新日（いちばん新しい）：" + (d.updated_newest || "不明")));
+      }
       detail.appendChild(strip);
       detail.appendChild(el("p", "meta", d.drafts));
       (d.proposals || []).forEach(pr => {
@@ -186,7 +192,8 @@ async function renderDetail() {
         const box = el("div", "msg");
         box.appendChild(el("div", "who", m.speaker + (m.model ? "（" + m.model + "）" : "") + "  " + m.time));
         box.appendChild(el("pre", "", m.text));
-        if (m.uncited) box.appendChild(el("div", "who warn", "出典の無い数 " + m.uncited + " 件"));
+        if (m.citations) box.appendChild(el("div", "who cite", "出典 " + m.citations + " 件" +
+          (m.unknown_sources && m.unknown_sources.length ? "（パックに無い印：" + m.unknown_sources.join("・") + "）" : "")));
         detail.appendChild(box);
       });
     } else {
@@ -207,6 +214,57 @@ async function renderDetail() {
     detail.appendChild(el("p", "empty", "読み込めませんでした（" + e.message + "）"));
   }
 }
+
+// ---- 会話から話す ----
+let pending = null;   // {sid, key, text}：返事が来るまで同じキーで再送できる（二重にモデルを呼ばない）
+let busy = false;
+
+function updateCompose() {
+  document.getElementById("compose").hidden = !(view === "chats" && current);
+}
+
+function sayStatus(t) { document.getElementById("say-status").textContent = t; }
+
+async function sendSay() {
+  const box = document.getElementById("say-text");
+  const btn = document.getElementById("say-send");
+  const text = box.value.trim();
+  if (busy || !text || !current) return;
+  if (!pending || pending.sid !== current || pending.text !== text)
+    pending = { sid: current, key: crypto.randomUUID(), text: text };
+  busy = true;
+  btn.disabled = true;
+  sayStatus("送信中…");
+  try {
+    const r = await fetch("/api/chats/" + encodeURIComponent(pending.sid) + "/say", {
+      method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-Ruka-Console": "1" },
+      body: JSON.stringify({ text: pending.text, key: pending.key }),
+    });
+    let j = {};
+    try { j = await r.json(); } catch (e) { j = {}; }
+    if (r.status === 202) {
+      sayStatus("処理中。少し待ってからもう一度押すと、同じキーで確かめる（二重には送らない）");
+    } else if (j.status === "完了") {
+      box.value = "";
+      pending = null;
+      sayStatus("返事が来た");
+      await renderDetail();
+    } else if (j.status === "不明" || j.status === "失敗") {
+      pending = null;   // 自動では再送しない。直して押せば新しいキーで送り直す
+      sayStatus((j.status === "不明" ? "成否が分からない。" : "送らなかった。") + (j.message || "") + "（直して押すと新しいキーで送る）");
+    } else {
+      sayStatus("送れなかった（" + r.status + (j.detail ? "：" + j.detail : "") + "）。同じ内容でもう一度押すと、同じキーで再送する");
+    }
+  } catch (e) {
+    sayStatus("通信できなかった。同じ内容でもう一度押すと、同じキーで再送する");
+  } finally {
+    busy = false;
+    btn.disabled = false;
+  }
+}
+
+document.getElementById("say-send").onclick = sendSay;
 
 document.querySelectorAll("#tabs button").forEach(b => {
   b.onclick = () => {

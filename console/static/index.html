@@ -16,7 +16,13 @@
 </nav>
 <main>
   <section id="list"></section>
-  <section id="detail"></section>
+  <div id="right">
+    <section id="detail"></section>
+    <div id="compose" hidden>
+      <textarea id="say-text" rows="3" maxlength="8000" placeholder="るかに相談する（資料は Ruka Core のプロジェクトの分だけ送られる）"></textarea>
+      <div class="row"><button id="say-send" type="button">送信</button><span id="say-status" class="meta"></span></div>
+    </div>
+  </div>
 </main>
 <script src="/app.js"></script>
 </body>

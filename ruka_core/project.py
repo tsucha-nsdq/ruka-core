@@ -2,7 +2,7 @@
 
 資料ごとに ruka-share の検査（ハブの外・シンボリックリンク・記憶の除外、抜く区間、秘密・個人の検査）を通し、
 当たった資料・節は入れない（withheld に道だけ。値は出さない）。出典の印と sha256 を付ける。
-答えの見張り（check_answer）と変更案の取り出し（extract_proposals）もここ。見張りは印を付けるだけで止めない。
+答えの見張り（check_answer）と変更案の取り出し（extract_proposals）もここ。見張りは印を数えるだけで止めない。
 """
 from __future__ import annotations
 
@@ -84,34 +84,39 @@ def _scan_kinds(text: str) -> list:
     return sorted({k for _, k in share.scan_text(text)})
 
 
-def _date_of(fm: dict, real: Path) -> tuple:
+def _dates_of(fm: dict, real: Path) -> tuple:
+    """(更新日, 確認日 or None, mtime)。更新日は last_updated（無ければ mtime）、確認日は verified（内容を確かめた日）だけ。"""
     mtime = dt.datetime.fromtimestamp(real.stat().st_mtime)
-    d = fm.get("last_updated", "")
-    try:
-        dt.date.fromisoformat(d)
-    except ValueError:
-        d = mtime.strftime("%Y-%m-%d")
-    return d, mtime.strftime("%Y-%m-%dT%H:%M:%S")
+
+    def day(v):
+        try:
+            dt.date.fromisoformat(v or "")
+            return v
+        except ValueError:
+            return None
+    return (day(fm.get("last_updated")) or mtime.strftime("%Y-%m-%d"), day(fm.get("verified")),
+            mtime.strftime("%Y-%m-%dT%H:%M:%S"))
 
 
 def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS) -> dict:
+    """優先：①現在地と計画（全文）②決定事項（新しい節から）③Council の結論（新しいファイルから）④未解決事項（最新の 2 節）。
+    落とす順は ④ → ③の古いもの → ②の古いもの。①と③の最新 1 つは、入りきらなくても残す。"""
     hub = Path(hub)
     now = now or dt.datetime.now()
     withheld: list = []
-    docs: list = []      # {path, title, last_updated, mtime, sha256, chunks: [(label, text)]}
 
-    def load(rel: str, pick) -> None:
+    def load(rel: str, pick) -> dict:
         raw, real, why = _read_source(hub, rel)
         if raw is None:
             withheld.append({"path": rel, "reason": why})
-            return
+            return None
         try:
             body, _ = share.strip_sections(raw, rel)
         except share.ShareError:
             withheld.append({"path": rel, "reason": "抜く区間が閉じていない"})
-            return
+            return None
         fm, text = _frontmatter(body)
-        date, mtime = _date_of(fm, real)
+        updated, verified, mtime = _dates_of(fm, real)
         chunks = []
         for label, t in pick(text):
             kinds = _scan_kinds(t)
@@ -120,52 +125,68 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS) -> di
                                  "reason": "検査に当たった（" + "・".join(kinds) + "）"})
             else:
                 chunks.append((label, t))
-        if chunks:
-            docs.append({"path": rel, "title": Path(rel).stem, "last_updated": date, "mtime": mtime,
-                         "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(), "chunks": chunks})
+        if not chunks:
+            return None
+        d = {"path": rel, "title": Path(rel).stem, "updated": updated, "verified": verified, "mtime": mtime,
+             "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(), "chunks": chunks}
+        if fm.get("verified_commit"):
+            d["verified_commit"] = fm["verified_commit"]
+        return d
 
     def council(t: str) -> list:
-        secs = [(n, s) for n, s in split_sections(t, 2) if n in COUNCIL_HEADS]
+        secs = dict(split_sections(t, 2))
+        name = next((n for n in COUNCIL_HEADS if n in secs), None)     # 決めごと、無ければ進行役
+        if not name:
+            return []
         head = _table_head(t)
-        return ([("表の頭", head)] if head else []) + secs
+        return [(name, (f"（表の頭）\n{head}\n\n" if head else "") + secs[name])]
 
-    load(OVERVIEW, lambda t: [("", t.strip())])
-    load(DECISIONS, lambda t: list(reversed(split_sections(t, 3))))
-    load(OPEN_ITEMS, lambda t: list(reversed(split_sections(t, 2))))
+    ov = load(OVERVIEW, lambda t: [("", t.strip())])
+    dec = load(DECISIONS, lambda t: list(reversed(split_sections(t, 3))))
     cdir = hub / COUNCIL_DIR
+    cons = []
     if cdir.is_dir():
-        for p in sorted(cdir.glob("*.md")):
-            load(f"{COUNCIL_DIR}/{p.name}", council)
+        cons = [d for d in (load(f"{COUNCIL_DIR}/{p.name}", council) for p in sorted(cdir.glob("*.md"))) if d]
+    cons.sort(key=lambda d: (d["updated"], d["path"]), reverse=True)     # ファイルの新しい順
+    opn = load(OPEN_ITEMS, lambda t: list(reversed(split_sections(t, 2)))[:2])
 
-    # 上限：前から入れ、入りきらなくなったら、それ以降（後ろの資料・古い節）を全部落とす
-    used = 0
-    full = False
-    kept: list = []
+    # 入れる順（上限に入りきらなくなったら、それ以降を全部落とす）。ov と cons[0] は必ず残す
+    order = []                                                    # (doc, chunk, 必須)
+    for d, req in ((ov, True), (cons[0] if cons else None, True)):
+        if d:
+            order += [(d, c, req) for c in d["chunks"]]
+    if dec:
+        order += [(dec, c, False) for c in dec["chunks"]]
+    for d in cons[1:]:
+        order += [(d, c, False) for c in d["chunks"]]
+    if opn:
+        order += [(opn, c, False) for c in opn["chunks"]]
+    used, full = 0, False
+    keep: dict = {}
     dropped: list = []
-    for d in docs:
-        keep = []
-        for label, t in d["chunks"]:
-            cost = len(t) + len(label) + 8
-            if not full and used + cost <= max_chars:
-                used += cost
-                keep.append((label, t))
-            else:
-                full = True
-                dropped.append(f"{d['title']}#{label}" if label else d["title"])
-        if keep:
-            kept.append((d, keep))
+    for d, (label, t), req in order:
+        cost = len(t) + len(label) + 8
+        if req or (not full and used + cost <= max_chars):
+            used += cost
+            keep.setdefault(d["path"], []).append((label, t))
+        else:
+            full = True
+            dropped.append(f"{d['title']}#{label}" if label else d["title"])
     sources, parts = [], []
-    for i, (d, keep) in enumerate(kept, 1):
-        sid = f"S{i}"
-        sources.append({"id": sid, "path": d["path"], "title": d["title"], "last_updated": d["last_updated"],
-                        "mtime": d["mtime"], "sha256": d["sha256"]})
-        mark = f"［出典 {sid}：{d['title']}・確認日 {d['last_updated']}・sha256 {d['sha256'][:8]}］"
-        body = "\n\n".join(f"（{label}）\n{t}" if label == "表の頭" else t for label, t in keep)
-        parts.append(f"{mark}\n{body}")
-    stale = True                                    # 現在地と計画が読めないときも「古い」扱い
-    ov = next((s for s in sources if s["path"] == OVERVIEW), None)
-    if ov:
-        stale = (now.date() - dt.date.fromisoformat(ov["last_updated"])).days > STALE_DAYS
+    for d in [x for x in [ov, dec, *cons, opn] if x and x["path"] in keep]:
+        sid = f"S{len(sources) + 1}"
+        src = {"id": sid, "path": d["path"], "title": d["title"], "updated": d["updated"],
+               "verified": d["verified"], "mtime": d["mtime"], "sha256": d["sha256"]}
+        if d.get("verified_commit"):
+            src["verified_commit"] = d["verified_commit"]
+        sources.append(src)
+        mark = (f"［出典 {sid}：{d['title']}・更新日 {d['updated']}・確認日 {d['verified'] or 'なし'}"
+                f"・sha256 {d['sha256'][:8]}］")
+        parts.append(mark + "\n" + "\n\n".join(t for _, t in keep[d["path"]]))
+    ovs = next((s for s in sources if s["path"] == OVERVIEW), None)
+    stale = True                                    # 現在地と計画が読めない・確認日（verified）が無いときも「古い」扱い
+    if ovs and ovs["verified"]:
+        stale = (now.date() - dt.date.fromisoformat(ovs["verified"])).days > STALE_DAYS
     return {"text": "\n\n".join(parts), "sources": sources, "withheld": withheld, "dropped": dropped,
             "stale": stale, "built_at": now.strftime("%Y-%m-%dT%H:%M:%S")}
 
@@ -174,21 +195,6 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS) -> di
 
 CITE_RE = re.compile(r"［出典\s*([^］]*)］")
 SID_RE = re.compile(r"S\d+")
-ANS_HEAD_RE = re.compile(r"^\s*(?:#+\s*)?[【\[]?\s*(事実|提案|未確認)\s*[】\]]?\s*[:：]?\s*$")
-SENT_RE = re.compile(r"[^。！？\n]+(?:[。！？]+(?:［出典[^］]*］)*)?")
-EMPTY_RE = re.compile(r"[\s\-*・•\d.)、]*(?:［出典[^］]*］)?")
-
-
-def _fact_sentences(text: str) -> list:
-    body: list = []
-    inside = False
-    for line in text.splitlines():
-        m = ANS_HEAD_RE.match(line)
-        if m:
-            inside = m.group(1) == "事実"
-        elif inside:
-            body.append(line)
-    return [s.strip() for s in SENT_RE.findall("\n".join(body)) if s.strip() and not EMPTY_RE.fullmatch(s.strip())]
 
 
 def extract_proposals(text: str) -> list:
@@ -204,9 +210,9 @@ def extract_proposals(text: str) -> list:
 
 
 def check_answer(text: str, sources: list) -> dict:
-    """「事実」の文に出典が付いているか・出典がパックにあるかを数える。止めない（印だけ）。"""
+    """出典の印の数・パックに無い印・変更案の数。印は資料のどこにあったかを示すだけで、正しさの判定ではない。止めない。"""
     known = {s["id"] for s in sources}
-    without = sum(1 for s in _fact_sentences(text) if not any(SID_RE.search(c) for c in CITE_RE.findall(s)))
-    used = sorted({sid for c in CITE_RE.findall(text) for sid in SID_RE.findall(c)})
-    return {"facts_without_source": without, "unknown_sources": [x for x in used if x not in known],
+    cites = CITE_RE.findall(text)
+    used = sorted({sid for c in cites for sid in SID_RE.findall(c)})
+    return {"citations": len(cites), "unknown_sources": [x for x in used if x not in known],
             "proposals": len(extract_proposals(text))}

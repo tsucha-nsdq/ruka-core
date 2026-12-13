@@ -13,22 +13,23 @@ from tests.helpers import NoOutsideTestCase
 NOW = dt.datetime(2026, 12, 14, 12, 0, 0)
 
 
-def fm(date: str) -> str:
-    return f"---\ntitle: x\nlast_updated: {date}\n---\n"
+def fm(date: str, verified: str = "") -> str:
+    v = f"verified: {verified}\n" if verified else ""
+    return f"---\ntitle: x\nlast_updated: {date}\n{v}---\n"
 
 
 class HubMixin:
-    def make_hub(self, overview_date="2026-12-13") -> Path:
+    def make_hub(self, overview_date="2026-12-13", verified="2026-12-13") -> Path:
         hub = self.tmp / "hub"
         (hub / "docs/00_overview").mkdir(parents=True)
         (hub / "docs/80_knowledge").mkdir(parents=True)
         (hub / "notes/council").mkdir(parents=True)
-        (hub / "docs/00_overview/現在地と計画.md").write_text(fm(overview_date) + "# 現在地\n済み：A。\n", encoding="utf-8")
+        (hub / "docs/00_overview/現在地と計画.md").write_text(fm(overview_date, verified) + "# 現在地\n済み：A。\n", encoding="utf-8")
         (hub / "docs/80_knowledge/決定事項.md").write_text(
             fm("2026-12-10") + "# 決定事項\n\n### 古い決定\n一つ目。\n\n### 中の決定\n二つ目。\n\n### 新しい決定\n三つ目。\n",
             encoding="utf-8")
         (hub / "docs/80_knowledge/未解決事項.md").write_text(
-            "# 未解決\n\n## 古い残り\nx\n\n## 新しい残り\ny\n", encoding="utf-8")
+            "# 未解決\n\n## 最古の残り\nw\n\n## 古い残り\nx\n\n## 新しい残り\ny\n", encoding="utf-8")
         (hub / "notes/council/2026-12-01.md").write_text(
             fm("2026-12-01") + "| 項目 | 値 |\n|---|---|\n| a | 1 |\n\n## 決めごと\nこう決めた。\n\n## 雑談\n入れない。\n",
             encoding="utf-8")
@@ -42,25 +43,38 @@ class PackTest(HubMixin, NoOutsideTestCase):
         self.assertLess(t.index("現在地"), t.index("新しい決定"))
         self.assertLess(t.index("新しい決定"), t.index("中の決定"))
         self.assertLess(t.index("中の決定"), t.index("古い決定"))
-        self.assertLess(t.index("古い決定"), t.index("新しい残り"))
+        self.assertLess(t.index("古い決定"), t.index("こう決めた"))        # Council の結論は決定事項のあと
+        self.assertLess(t.index("こう決めた"), t.index("新しい残り"))
         self.assertLess(t.index("新しい残り"), t.index("古い残り"))
-        self.assertLess(t.index("古い残り"), t.index("こう決めた"))
+        self.assertNotIn("最古の残り", t)                                 # 未解決事項は最新の 2 節だけ
         self.assertNotIn("入れない", t)
         self.assertIn("| a | 1 |", t)
+        self.assertEqual([s["title"] for s in p["sources"]], ["現在地と計画", "決定事項", "2026-12-01", "未解決事項"])
         self.assertEqual([s["id"] for s in p["sources"]], ["S1", "S2", "S3", "S4"])
         s1 = p["sources"][0]
-        self.assertEqual(s1["last_updated"], "2026-12-13")
+        self.assertEqual((s1["updated"], s1["verified"]), ("2026-12-13", "2026-12-13"))
+        self.assertNotIn("last_updated", s1)
         self.assertEqual(len(s1["sha256"]), 64)
-        self.assertIn(f"［出典 S1：現在地と計画・確認日 2026-12-13・sha256 {s1['sha256'][:8]}］", t)
-        self.assertEqual(p["sources"][2]["last_updated"], dt.date.today().isoformat())   # frontmatter 無し→更新日
+        self.assertIn(f"［出典 S1：現在地と計画・更新日 2026-12-13・確認日 2026-12-13・sha256 {s1['sha256'][:8]}］", t)
+        self.assertEqual(p["sources"][3]["updated"], dt.date.today().isoformat())   # frontmatter 無し→更新日は mtime
+        self.assertIsNone(p["sources"][3]["verified"])                                # 確認日は mtime で代用しない
+        self.assertIn("確認日 なし", t)
         self.assertFalse(p["stale"])
         self.assertEqual(p["withheld"], [])
 
-    def test_stale(self):
-        hub = self.make_hub("2026-12-06")
-        self.assertTrue(project.build_pack(hub, now=dt.datetime(2026, 12, 14))["stale"])          # 8 日前
-        (hub / "docs/00_overview/現在地と計画.md").write_text(fm("2026-12-07") + "x", encoding="utf-8")
-        self.assertFalse(project.build_pack(hub, now=dt.datetime(2026, 12, 14))["stale"])         # ちょうど 7 日
+    def test_stale_uses_verified_not_updated(self):
+        hub = self.make_hub("2026-12-13", "2026-12-06")                  # 更新日は新しいが、確認日は 8 日前
+        self.assertTrue(project.build_pack(hub, now=dt.datetime(2026, 12, 14))["stale"])
+        ov = hub / "docs/00_overview/現在地と計画.md"
+        ov.write_text(fm("2026-12-01", "2026-12-07") + "x", encoding="utf-8")                 # ちょうど 7 日
+        self.assertFalse(project.build_pack(hub, now=dt.datetime(2026, 12, 14))["stale"])
+        ov.write_text(fm("2026-12-14") + "x", encoding="utf-8")                                # 確認日が無い
+        p = project.build_pack(hub, now=dt.datetime(2026, 12, 14))
+        self.assertTrue(p["stale"])
+        self.assertIsNone(p["sources"][0]["verified"])
+        ov.write_text(fm("2026-12-14", "2026-12-14").replace("---\n", "---\n", 1).replace(
+            "verified: 2026-12-14\n", "verified: 2026-12-14\nverified_commit: abc1234\n") + "x", encoding="utf-8")
+        self.assertEqual(project.build_pack(hub, now=dt.datetime(2026, 12, 14))["sources"][0]["verified_commit"], "abc1234")
 
     def test_limit_drops_later_and_older(self):
         hub = self.make_hub()
@@ -70,12 +84,41 @@ class PackTest(HubMixin, NoOutsideTestCase):
         self.assertNotIn("古い残り", small["text"])
         self.assertTrue(small["dropped"])
         self.assertIn("決定事項#古い決定", small["dropped"])
-        self.assertIn("2026-12-01#決めごと", small["dropped"])
+        self.assertIn("未解決事項#新しい残り", small["dropped"])
         self.assertEqual(full["dropped"], [])
         # 新しい節が先に残る
         mid = project.build_pack(hub, now=NOW, max_chars=80)
         if "古い決定" in mid["text"]:
             self.assertIn("新しい決定", mid["text"])
+
+    def test_council_conclusion_survives_and_old_open_items_do_not(self):
+        hub = self.make_hub()
+        (hub / "notes/council/2026-12-10.md").write_text(
+            fm("2026-12-10") + "## 進行役\n新しい進行役の結論。\n", encoding="utf-8")        # 決めごと無し→進行役
+        (hub / "notes/council/2026-12-05.md").write_text(
+            fm("2026-12-05") + "## 決めごと\n中の決めごと。\n## 進行役\n使わない。\n", encoding="utf-8")
+        full = project.build_pack(hub, now=NOW)["text"]
+        self.assertLess(full.index("新しい進行役の結論"), full.index("中の決めごと"))        # ファイルの新しい順
+        self.assertLess(full.index("中の決めごと"), full.index("こう決めた"))
+        self.assertNotIn("使わない", full)
+        base = len(project.build_pack(hub, now=NOW, max_chars=1)["text"])                     # 必須だけ
+        seen_open = False
+        for limit in range(1, 700, 5):
+            p = project.build_pack(hub, now=NOW, max_chars=limit)
+            t = p["text"]
+            self.assertIn("済み：A", t)                                                       # ① は必ず残る
+            self.assertIn("新しい進行役の結論", t)                                              # ③ の最新は必ず残る
+            if "新しい残り" in t or "古い残り" in t:
+                seen_open = True
+                self.assertIn("こう決めた", t)                       # 未解決事項が残るなら、古い Council の結論も残っている
+                self.assertIn("中の決めごと", t)
+                self.assertIn("新しい決定", t)
+            if "古い残り" in t:
+                self.assertIn("新しい残り", t)
+            if "古い決定" in t:
+                self.assertIn("新しい決定", t)
+        self.assertTrue(seen_open)
+        self.assertGreater(base, 0)
 
     def test_flagged_doc_and_section_withheld(self):
         hub = self.make_hub()
@@ -112,16 +155,18 @@ class PackTest(HubMixin, NoOutsideTestCase):
 class AnswerCheckTest(NoOutsideTestCase):
     SRC = [{"id": "S1"}, {"id": "S2"}]
 
-    def test_counts(self):
-        ans = ("## 事実\n- 済みが三つある。［出典 S1］\n- 出典が無い文。\n- 別の文［出典 S9］。\n"
-               "## 提案\nこうしたい。\n\n変更案：計画を直す。\n\n作業の依頼案：テストを足す。\n## 未確認\n不明。")
-        c = project.check_answer(ans, self.SRC)
-        self.assertEqual(c, {"facts_without_source": 1, "unknown_sources": ["S9"], "proposals": 2})
+    def test_counts_without_headings(self):
+        ans = ("今は済みが三つある。［出典 S1］ここは出典の印が無い。別の文。［出典 S9］\n\n"
+               "変更案：計画を直す。\n\n作業の依頼案：テストを足す。")
+        self.assertEqual(project.check_answer(ans, self.SRC),
+                         {"citations": 2, "unknown_sources": ["S9"], "proposals": 2})
 
-    def test_clean_and_no_fact_section(self):
-        self.assertEqual(project.check_answer("事実：\n文。［出典 S2］\n提案：\nあ", self.SRC),
-                         {"facts_without_source": 0, "unknown_sources": [], "proposals": 0})
-        self.assertEqual(project.check_answer("ただの返事", self.SRC)["facts_without_source"], 0)
+    def test_clean_and_plain(self):
+        self.assertEqual(project.check_answer("文。［出典 S2］ もう一つ。［出典 S1・S2］", self.SRC),
+                         {"citations": 2, "unknown_sources": [], "proposals": 0})
+        self.assertEqual(project.check_answer("ただの返事", self.SRC),
+                         {"citations": 0, "unknown_sources": [], "proposals": 0})
+        self.assertNotIn("facts_without_source", project.check_answer("x", self.SRC))
 
     def test_extract_proposals(self):
         ps = project.extract_proposals("前置き\n\n変更案：A を B に。\n続き。\n\n本文\n\n作業の依頼案: やる")
@@ -159,7 +204,12 @@ class ConsultChatTest(HubMixin, NoOutsideTestCase):
         self.assertIn("［出典 S1：現在地と計画", s)
         self.assertIn("新しい決定", s)
         self.assertNotIn("今どこ", s)
-        self.assertNotIn("現在地の確認が古い", s)
+        self.assertNotIn("答えの最初に「現在地の確認が古い」", s)
+        self.assertNotIn("3 つの見出しに分ける", s)
+        for phrase in ("毎回 3 つの見出しを付けない", "［出典 Sn］", "正しさの保証ではない",
+                       "今回見ている資料の範囲では確かめられない", "確認日（verified）が無い資料は、更新日を確認日として扱わない",
+                       "「変更案：」", "「作業の依頼案：」"):
+            self.assertIn(phrase, s)
         # 会話に project が無ければ入らない
         chat.new_session("plain")
         chat.say("plain", "やあ")
@@ -167,16 +217,16 @@ class ConsultChatTest(HubMixin, NoOutsideTestCase):
         self.assertNotIn("pack", chat.read_messages("plain")[1])
 
     def test_stale_rule_and_record(self):
-        seen = self.spy("## 事実\n文。［出典 S1］\n武。［出典 S7］\n## 提案\n\n変更案：直す。")
-        (self.hub / "docs/00_overview/現在地と計画.md").write_text(fm("2026-01-01") + "古い", encoding="utf-8")
+        seen = self.spy("文。［出典 S1］\n武。［出典 S7］\n\n変更案：直す。")
+        (self.hub / "docs/00_overview/現在地と計画.md").write_text(fm("2026-01-01", "2026-01-01") + "古い", encoding="utf-8")
         chat.new_session("c1", project="ruka-core", hub=self.hub)
         chat.say("c1", "q")
-        self.assertIn("未確認：現在地の確認が古い", seen["system"])
+        self.assertIn("答えの最初に「現在地の確認が古い」", seen["system"])
         r = chat.read_messages("c1")[1]
         self.assertTrue(r["pack"]["stale"])
-        self.assertEqual({"id", "path", "title", "last_updated", "mtime", "sha256"}, set(r["pack"]["sources"][0]))
+        self.assertEqual({"id", "path", "title", "updated", "verified", "mtime", "sha256"}, set(r["pack"]["sources"][0]))
         self.assertNotIn("text", r["pack"])
-        self.assertEqual(r["answer_check"], {"facts_without_source": 0, "unknown_sources": ["S7"], "proposals": 1})
+        self.assertEqual(r["answer_check"], {"citations": 2, "unknown_sources": ["S7"], "proposals": 1})
         # 変更案は proposals.jsonl だけ。決定事項・計画には書かない
         d = self.tmp / "state" / "c1"
         pp = d / "proposals.jsonl"
