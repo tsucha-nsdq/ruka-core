@@ -26,3 +26,5 @@ docs/50_test/比較試験_送信内容の下見.md
 docs/50_test/カナリア試験_送信内容と実行計画.md
 docs/50_test/カナリア試験結果_2026-12-13.md
 docs/10_spec/外部AIレビュー方針.md
+docs/10_spec/共通ユーザーインターフェース構想.md
+docs/10_spec/既存の実装の要点（Console検討用）.md
