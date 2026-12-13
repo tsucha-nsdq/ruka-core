@@ -30,7 +30,7 @@ function showUnregistered() {
   d.appendChild(n);
   const b = el("button", "item", "登録の画面を開く");
   b.type = "button";
-  b.onclick = () => location.assign("/register");
+  b.onclick = () => location.assign("/ruka-console/register");
   d.appendChild(b);
 }
 
@@ -208,7 +208,7 @@ function renderMessage(m, current, sid) {
 
 async function renderProject() {
   const detail = document.getElementById("detail");
-  const p = await get("/api/project");
+  const p = await get("/ruka-console/api/project");
   if (view !== "project") return;
   clear(detail);
   detail.appendChild(el("h2", "", "プロジェクト：Ruka Core"));
@@ -230,7 +230,7 @@ async function renderList() {
     }
     if (view === "status") {
       clear(list);
-      const s = await get("/api/status");
+      const s = await get("/ruka-console/api/status");
       if (view !== v) return;
       clear(detail);
       detail.appendChild(el("h2", "", "状態"));
@@ -255,7 +255,7 @@ async function renderList() {
       detail.appendChild(t);
       return;
     }
-    const rows = await get(view === "chats" ? "/api/chats" : "/api/council");
+    const rows = await get(view === "chats" ? "/ruka-console/api/chats" : "/ruka-console/api/council");
     if (view !== v) return;                                      // 取得のあいだにタブが替わったら捨てる
     clear(list);
     if (!rows.length) list.appendChild(el("p", "empty", "見せるものはありません（許可リストが空）"));
@@ -290,7 +290,7 @@ async function renderDetail() {
   if (view === "status" || view === "project" || !current) return;
   const sid = current, v = view;                                  // 取得を始めたときの会話・タブ。切り替えたあとに届いた応答は捨てる
   try {
-    const d = await get((v === "chats" ? "/api/chats/" : "/api/council/") + encodeURIComponent(sid));
+    const d = await get((v === "chats" ? "/ruka-console/api/chats/" : "/ruka-console/api/council/") + encodeURIComponent(sid));
     if (current !== sid || view !== v) return;
     clear(detail);
     detail.appendChild(el("h2", "", d.id));
@@ -440,7 +440,7 @@ async function handleResult(p, r, j, fromInquiry) {
 // 読むだけの照会。応答があれば {r, j}、通信できなければ null
 async function lookup(p) {
   try {
-    const r = await fetch("/api/chats/" + encodeURIComponent(p.sid) + "/say/" + encodeURIComponent(p.key), { cache: "no-store" });
+    const r = await fetch("/ruka-console/api/chats/" + encodeURIComponent(p.sid) + "/say/" + encodeURIComponent(p.key), { cache: "no-store" });
     let j = {};
     try { j = await r.json(); } catch (e) { j = {}; }
     return { r: r, j: j };
@@ -498,7 +498,7 @@ async function sendSay() {
     showUnknown();
     sayStatus("送信中…");
     try {
-      const r = await fetch("/api/chats/" + encodeURIComponent(p.sid) + "/say", {
+      const r = await fetch("/ruka-console/api/chats/" + encodeURIComponent(p.sid) + "/say", {
         method: "POST", cache: "no-store",
         headers: { "Content-Type": "application/json", "X-Ruka-Console": "1" },
         body: JSON.stringify({ text: p.text, key: p.key }),

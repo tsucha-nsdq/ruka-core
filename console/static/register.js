@@ -6,12 +6,12 @@ document.getElementById("go").onclick = async () => {
   if (!code) return;
   msg.textContent = "確かめ中…";
   try {
-    const r = await fetch("/api/devices/register", {
+    const r = await fetch("/ruka-console/api/devices/register", {
       method: "POST", cache: "no-store",
       headers: { "Content-Type": "application/json", "X-Ruka-Console": "1" },
       body: JSON.stringify({ code: code }),
     });
-    if (r.ok) { location.href = "/"; return; }
+    if (r.ok) { location.href = "/ruka-console/"; return; }
     let j = {};
     try { j = await r.json(); } catch (e) { j = {}; }
     msg.textContent = (j.message || j.detail || "登録できなかった") + "（" + r.status + "）";

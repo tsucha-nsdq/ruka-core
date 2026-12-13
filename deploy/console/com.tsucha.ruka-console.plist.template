@@ -26,7 +26,7 @@
     <string>@@ORIGIN@@</string>
     <key>RUKA_CONSOLE_REQUIRE_DEVICE</key>
     <string>1</string>
-    <key>RUKA_POLICY_LOCAL</key>
+    <key>RUKA_CONSOLE_POLICY_LOCAL</key>
     <string>@@POLICY_LOCAL@@</string>
     <key>RUKA_CONSOLE_STATE</key>
     <string>@@STATE@@</string>

@@ -10,15 +10,20 @@ from tests.helpers import ROOT, NoOutsideTestCase
 
 
 class PolicyLocalTest(NoOutsideTestCase):
-    def write(self, data, mode=0o600):
+    def write(self, data, mode=0o600, scope="console"):
         p = self.tmp / "local.json"
-        p.write_text(json.dumps(data), encoding="utf-8")
+        p.write_text(json.dumps({**data, **({"scope": scope} if scope is not None else {})}), encoding="utf-8")
         p.chmod(mode)
         return p
 
-    def load(self, p):
+    def load(self, p, scope="console"):
         err = io.StringIO()
-        with mock.patch.dict(os.environ, {"RUKA_POLICY_LOCAL": str(p)}), contextlib.redirect_stderr(err):
+        env = {"RUKA_POLICY_LOCAL": str(p)}
+        if scope is not None:
+            env["RUKA_POLICY_SCOPE"] = scope
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err):
+            if scope is None:
+                os.environ.pop("RUKA_POLICY_SCOPE", None)
             return context.load_policy(ROOT), err.getvalue()
 
     def test_unset_keeps_repo_policy_closed(self):
@@ -27,6 +32,24 @@ class PolicyLocalTest(NoOutsideTestCase):
             pol = context.load_policy(ROOT)
         self.assertFalse(pol["targets"]["ollama-qwen3"]["enabled"])
         self.assertFalse(pol["targets"]["claude-cli"]["enabled"])
+
+    def test_no_scope_env_does_not_overlay(self):
+        """評価・Council・開発の実行（環境変数に scope が無い）では、重ねのファイルがあっても policy は閉じたまま。"""
+        p = self.write({"targets": {"ollama-qwen3": {"enabled": True, "project_ok": True}}})
+        pol, err = self.load(p, scope=None)
+        self.assertFalse(pol["targets"]["ollama-qwen3"]["enabled"])
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        pol, err = self.load(p, scope="eval")
+        self.assertFalse(pol["targets"]["ollama-qwen3"]["enabled"])
+
+    def test_file_scope_must_be_console(self):
+        for sc in (None, "eval", "", 1):
+            p = self.write({"targets": {"ollama-qwen3": {"enabled": True}}}, scope=None)
+            if sc is not None:
+                p.write_text(json.dumps({"scope": sc, "targets": {"ollama-qwen3": {"enabled": True}}}), encoding="utf-8")
+            pol, err = self.load(p)
+            self.assertFalse(pol["targets"]["ollama-qwen3"]["enabled"], sc)
+            self.assertEqual(len(err.strip().splitlines()), 1, sc)
 
     def test_overlay_opens_target(self):
         p = self.write({"targets": {"ollama-qwen3": {"enabled": True, "project_ok": True}}})

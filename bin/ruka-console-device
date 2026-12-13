@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # ruka-console-device : Ruka Console の端末の合言葉の管理（標準ライブラリだけ）。add <名前> / list / revoke <名前|id> / revoke-all
-import os, sys
+import os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 from console import devices
 
@@ -18,9 +18,15 @@ def main(argv):
         return 0
     if cmd == "list" and len(argv) == 1:
         for d in devices.list_devices():
-            state = "失効 " + devices.fmt_time(d.get("revoked_at")) if d.get("revoked_at") else "有効"
+            exp = d.get("expires_at")
+            if d.get("revoked_at"):
+                state = "失効 " + devices.fmt_time(d.get("revoked_at"))
+            elif not isinstance(exp, int) or exp <= int(time.time()):
+                state = "期限切れ"
+            else:
+                state = "有効"
             print(f"{d.get('id')}\t{d.get('name')}\t作成 {devices.fmt_time(d.get('created'))}\t"
-                  f"最後 {devices.fmt_time(d.get('last_used'))}\t{state}")
+                  f"最後 {devices.fmt_time(d.get('last_used'))}\t期限 {devices.fmt_time(d.get('expires_at'))}\t{state}")
         return 0
     if cmd == "revoke" and len(argv) == 2:
         n = devices.revoke(argv[1])

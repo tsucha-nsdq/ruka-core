@@ -1,7 +1,7 @@
 """端末の合言葉（Ruka Console）。標準ライブラリだけ（bin/ruka-console-device も使う）。
 
 同じ Mac のほかのユーザーが、利用者の名前のヘッダー（Tailscale-User-Login）を偽って入るのを防ぐ。
-  devices.json  [{id, name, token_sha256, created, last_used, revoked_at}]（0600）。合言葉そのものは保存しない
+  devices.json  [{id, name, token_sha256, created, expires_at, last_used, revoked_at}]（0600）。expires_at を過ぎた合言葉・expires_at の無い合言葉は、サーバー側で無効（延長しない。登録し直す）。合言葉そのものは保存しない
   pending.json  {"codes": [{code_sha256, name, expires}], "failures": n}（0600）。登録コードも sha256 だけ
 """
 from __future__ import annotations
@@ -21,6 +21,15 @@ CODE_TTL = 600            # 登録コードは 10 分で失効・1 回だけ
 MAX_FAILURES = 5          # まちがいが 5 回に届いたら pending を全部消す
 LAST_USED_EVERY = 600     # last_used は 10 分に 1 回まで更新
 NAME_MAX = 40
+DEVICE_DAYS_DEFAULT = 30  # 端末の合言葉の有効期間（RUKA_CONSOLE_DEVICE_DAYS で変える）
+
+
+def device_days() -> int:
+    try:
+        n = int(os.environ.get("RUKA_CONSOLE_DEVICE_DAYS", ""))
+    except ValueError:
+        return DEVICE_DAYS_DEFAULT
+    return n if n >= 1 else DEVICE_DAYS_DEFAULT
 
 
 def state_dir() -> Path:
@@ -140,13 +149,14 @@ def register(code, name=None):
         devs = _devices()
         now = _now()
         devs.append({"id": "d-" + secrets.token_hex(4), "name": given or hit.get("name") or "device",
-                     "token_sha256": _sha(token), "created": now, "last_used": None, "revoked_at": None})
+                     "token_sha256": _sha(token), "created": now,
+                     "expires_at": now + device_days() * 86400, "last_used": None, "revoked_at": None})
         _write("devices.json", devs)
         return token
 
 
 def verify(token) -> dict | None:
-    """有効な（失効していない）合言葉か。last_used は 10 分に 1 回まで更新する。"""
+    """有効な（失効していない・期限内の）合言葉か。last_used は 10 分に 1 回まで更新する。"""
     if not isinstance(token, str) or not token or len(token) > 200:
         return None
     h = _sha(token)
@@ -157,6 +167,9 @@ def verify(token) -> dict | None:
     if found is None or found.get("revoked_at"):
         return None
     now = _now()
+    exp = found.get("expires_at")
+    if not isinstance(exp, int) or isinstance(exp, bool) or exp <= now:       # 期限切れ・期限の無い古い記録は無効
+        return None
     last = found.get("last_used")
     if not isinstance(last, int) or now - last >= LAST_USED_EVERY:
         with _lock():
