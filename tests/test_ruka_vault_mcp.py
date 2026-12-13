@@ -222,3 +222,38 @@ class VaultMcpTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VaultScopeAllTest(VaultMcpTest):
+    """scope: all：ハブの下の Markdown を全部。検査（秘密・ハブの外・記憶など）はそのまま。"""
+
+    def write_config(self):
+        (self.tmp / "config.json").write_text(json.dumps({"hub": str(self.hub), "scope": "all"}), encoding="utf-8")
+
+    # 許可リストの誤りで止まる試験は、許可リストを使わないこの設定には当てはまらない（ハブの外のリンクは下の試験で「外す」を見る）
+    def test_bad_allow_list_stops_all_tools(self):
+        pass
+
+    def test_symlink_out_of_hub_stops(self):
+        pass
+
+    def test_all_md_listed_and_checks_still_apply(self):
+        self.put("sub/new.md", "# 新しい\n増えた資料\n")
+        self.put("sub/note.txt", "md ではない\n")
+        self.put(".hidden/x.md", "# 隠し\n")
+        self.put("01_CONFIG/claude-memory/m.md", "# 記憶\n")
+        outside = self.tmp / "outside.md"
+        outside.write_text("# 外\n", encoding="utf-8")
+        os.symlink(outside, self.hub / "link.md")
+        man = json.loads(self.text(self.call("get_manifest")))
+        paths = [f["path"] for f in man["files"]]
+        held = [w["path"] for w in man["withheld"]]
+        self.assertIn("sub/new.md", paths)                       # 増えた資料も読める（許可リストを書き足さない）
+        self.assertNotIn("sub/note.txt", paths + held)
+        self.assertNotIn(".hidden/x.md", paths + held)
+        self.assertIn("evil.md", held)                          # 秘密の検査に当たれば外す
+        self.assertIn("link.md", held)                          # ハブの外を指すシンボリックリンクは外す
+        self.assertIn("01_CONFIG/claude-memory/m.md", held)    # 記憶は外す
+        self.assertNotIn("taro@", self.text(self.call("get_manifest")))
+        self.assertTrue(self.call("fetch", {"path": "link.md"})["result"].get("isError"))
+        self.assertIn("増えた資料", self.text(self.call("fetch", {"path": "sub/new.md"})))
