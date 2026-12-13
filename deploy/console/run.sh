@@ -29,6 +29,7 @@ set -- console.app:app --no-server-header
 case "$LISTEN" in
   uds)
     umask 077                                             # ソケットは 0600、このあと作るファイルも自分だけ
+    export RUKA_CONSOLE_UDS=1                             # Host が localhost でも X-Forwarded-Host で見る（ソケットのときだけ）
     mkdir -p "$STATE/run"
     chmod 700 "$STATE/run"
     rm -f "$STATE/run/console.sock"                       # 前回の残り

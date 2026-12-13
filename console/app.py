@@ -76,6 +76,10 @@ def _host_ok(request: Request) -> bool:
         ok = {u.netloc.lower()}
         if u.port is None and default:
             ok.add(f"{u.netloc.lower()}:{default}")
+        if host == "localhost" and os.environ.get("RUKA_CONSOLE_UDS") == "1":
+            # tailscale serve は Unix ソケットへつなぐとき Host を localhost にし、本当の名前を X-Forwarded-Host に入れる。
+            # ソケットは 0600（入れるのは tailscaled＝root と持ち主だけ）なので、このときだけ X-Forwarded-Host の完全一致で見る
+            return request.headers.get("x-forwarded-host", "").lower() in ok
         return host in ok
     m = LOCAL_HOST_RE.fullmatch(host)
     return bool(m) and 1 <= int(m.group(2)) <= 65535
