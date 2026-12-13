@@ -75,6 +75,7 @@ bin/ruka-chat summary show <session_id> <draft_id>
 bin/ruka-chat summary approve <session_id> <draft_id> --by 名前                          # 人が承認して初めて会話に入る
 ```
 
+- プロジェクトの相談（段 A・モックだけ）：`bin/ruka-chat new <id> --project ruka-core [--hub 道]`。`say` のたびに `ruka_core/project.py` がハブの正本（現在地と計画・決定事項・未解決事項・notes/council）から「パック」を組み立て（ruka-share の検査を通ったものだけ・出典の印と sha256 つき）、system に「相談の決まり」と一緒に足す。返事の行に `pack`（出典・外した資料・落とした節・stale）と `answer_check`（出典の無い「事実」の数・パックに無い出典・変更案の数）を記録（止めない）。「変更案：」「作業の依頼案：」の段落は会話のフォルダの `proposals.jsonl` に「案（未決定）」で溜まる（決定事項・計画には書かない）。mock 以外に送るには policy の target に `project_ok: true` が要る（今はどこにも付けていない）。messages.jsonl に書く所は会話ごとの `.lock`（flock）で直列
 - 置き場は `~/.local/state/ruka-chat/<session_id>/`（`RUKA_CHAT_STATE` で変えられる。フォルダ 0700・ファイル 0600。session_id は run_id と同じ決まりで、使い済みなら止める）
 - `session.json`：会話の情報（役・格・記憶パック・人格の sha256・文脈の上限・いまの送り先）
 - `messages.jsonl`：**正本**。1 行 1 発言で `seq`・`time`・`speaker`（つーちゃ／るか）・`target`・`model`・`route`・`in_tokens`・`out_tokens`・`context_sha`・`chars`・`text`（るかの行は切り捨てた件数 `dropped` も）
