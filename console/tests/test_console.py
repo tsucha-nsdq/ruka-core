@@ -236,3 +236,14 @@ class ConsoleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnswerCheckShapeTest(unittest.TestCase):
+    """ruka_core.project.check_answer の形（facts_without_source・unknown_sources）を数える。"""
+
+    def test_shape_from_project(self):
+        from console import app as A
+        self.assertEqual(A._uncited({"facts_without_source": 2, "unknown_sources": ["S9"], "proposals": 1}), 3)
+        self.assertEqual(A._uncited({"facts_without_source": 0, "unknown_sources": []}), 0)
+        self.assertEqual(A._uncited({"uncited": 4}), 4)
+        self.assertEqual(A._uncited(None), 0)
