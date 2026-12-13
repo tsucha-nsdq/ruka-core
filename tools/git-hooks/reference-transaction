@@ -1,0 +1,18 @@
+#!/bin/sh
+# main を動かす直前（prepared）に、新しい main のツリーが merge-gate を終了コード 0 で通ったものかを見る。
+# 通っていなければ止める（--no-verify・早送り・amend・reset でも効く）。main 以外の参照は見ない
+[ "${1:-}" = "prepared" ] || exit 0
+gd=$(git rev-parse --git-dir)
+log="$gd/merge-gate.tsv"
+zero=0000000000000000000000000000000000000000
+while read -r old new ref; do
+  [ "$ref" = "refs/heads/main" ] || continue
+  [ "$new" = "$zero" ] && { echo "merge-gate: main は消さない" >&2; exit 1; }
+  tree=$(git rev-parse "$new^{tree}" 2>/dev/null) || { echo "merge-gate: 新しい main を読めない" >&2; exit 1; }
+  if [ -f "$log" ] && awk -F'\t' -v t="$tree" '$4 == t && $5 == "0" { found = 1 } END { exit !found }' "$log"; then
+    continue
+  fi
+  echo "merge-gate: 新しい main（${new%"${new#???????}"}）の中身は、関所でテストが通っていない。main を動かさない" >&2
+  exit 1
+done
+exit 0
