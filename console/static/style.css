@@ -24,6 +24,12 @@ body[data-view="status"] #list, body[data-view="project"] #list { display: none;
 #compose button { background: var(--accent); color: #15121c; border: 0; border-radius: 8px; padding: 6px 18px; font: inherit; cursor: pointer; }
 #compose button:disabled { opacity: .5; cursor: default; }
 .cite { color: var(--dim); }
+#compose .unknown { background: #2b2417; border: 1px solid #8a6d2f; border-left: 4px solid #e0b84a; border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; }
+.cite-btn { background: none; border: 0; color: var(--accent); font: inherit; padding: 0; cursor: pointer; text-decoration: underline; }
+.cite-panel .src { border-left: 3px solid var(--accent); padding: 4px 10px; margin-top: 6px; font-size: 13px; word-break: break-all; }
+.md code { background: #2a2340; border-radius: 4px; padding: 1px 5px; font-size: 13px; }
+.md .codeblock { background: #2a2340; border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 13px; overflow-x: auto; }
+.md ol { margin: 6px 0; padding-left: 22px; }
 #detail { padding: 20px; overflow-y: auto; min-width: 0; }
 .item { display: block; width: 100%; text-align: left; background: var(--panel); border: 1px solid var(--line);
   color: var(--text); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font: inherit; cursor: pointer; }

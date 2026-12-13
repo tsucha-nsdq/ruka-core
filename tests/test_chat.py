@@ -1,12 +1,22 @@
 import contextlib
 import io
 import json
+import multiprocessing
 import os
 import stat
 from unittest import mock
 
 from ruka_core import chat, chatcli, context
 from tests.helpers import NoOutsideTestCase
+
+
+def _say_many(sid: str, n: int, tag: str) -> None:
+    """別プロセスから同じ会話に say する（モック）。失敗したら終了コード 1。"""
+    try:
+        for i in range(n):
+            chat.say(sid, f"{tag}-{i}")
+    except BaseException:                                       # noqa: BLE001
+        os._exit(1)
 
 
 class ChatTest(NoOutsideTestCase):
@@ -401,3 +411,26 @@ class ChatTest(NoOutsideTestCase):
             self.assertEqual(chatcli.main(["summary", "approve", "s1", did, "--by", "つーちゃ"]), 2)
             self.assertEqual(chatcli.main(["summarize", "s1", "--keep", "2"]), 2)
         self.assertEqual(self.msgs()[-1]["approved_by"], "つーちゃ")
+
+
+class CrossProcessTest(NoOutsideTestCase):
+    def test_three_processes_say_same_chat(self):
+        with mock.patch.dict(os.environ, {"RUKA_CHAT_STATE": str(self.tmp / "state")}):
+            chat.new_session("mp")
+            ctx = multiprocessing.get_context("fork")
+            procs = [ctx.Process(target=_say_many, args=("mp", 10, f"p{k}")) for k in range(3)]
+            for p in procs:
+                p.start()
+            for p in procs:
+                p.join(60)
+            self.assertEqual([p.exitcode for p in procs], [0, 0, 0])
+            path = chat.session_dir("mp") / "messages.jsonl"
+            rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]   # 行が壊れていれば、ここで落ちる
+        self.assertEqual([m["seq"] for m in rows], list(range(1, 61)))
+        users = [m["text"] for m in rows if m["speaker"] == chat.USER]
+        self.assertEqual(sorted(users), sorted(f"p{k}-{i}" for k in range(3) for i in range(10)))
+        for k in range(3):                                      # 各プロセスの中の順番は保たれる
+            mine = [t for t in users if t.startswith(f"p{k}-")]
+            self.assertEqual(mine, [f"p{k}-{i}" for i in range(10)])
+        for a, b in zip(rows[0::2], rows[1::2]):                # 発言と返事が対になっている
+            self.assertEqual((a["speaker"], b["speaker"], b["seq"]), (chat.USER, chat.BOT, a["seq"] + 1))
