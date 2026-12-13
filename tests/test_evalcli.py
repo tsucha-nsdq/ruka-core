@@ -122,9 +122,14 @@ class RouteSeparationTest(EvalTestCase):
         self.addCleanup(w.stop)
 
     def fake_run(self, argv, **kw):
-        self.assertEqual(argv[0], "/usr/bin/ai-ask")    # codex・llm を直接は呼ばない
+        import os
+        self.assertEqual(argv[0], os.path.expanduser("~/worktrees/dotfiles-ai-ask/bin/ai-ask"))   # 隔離版の ai-ask（codex・llm を直接は呼ばない）
         self.assertEqual(argv[1:3], ["--isolated", "--no-footer"])   # 試験は隔離して・付け足しの一文なしで
-        self.assertIn("# るか：芯", kw["input"])          # 人格は質問の頭に入る
+        sysfile = argv[argv.index("--system-file") + 1]
+        with open(sysfile, encoding="utf-8") as f:
+            self.assertIn("# るか：芯", f.read())            # 人格は system のファイルで渡る
+        self.assertNotIn("# るか：芯", kw["input"])
+        self.assertRegex(argv[argv.index("--request-id") + 1], r"^ruka-(gpt|gemini)-[0-9a-f]{8}$")
         row = {"gemini": "2026-12-12 10:00:00\tgemini\t9\t0\t500\t1870\tgemini-4-hydrogen\t1480\t390\n",
                "gpt": "2026-12-12 10:00:05\tgpt\t30\t0\t500\t12034\tgpt-6.2-sol\t\t\n"}[argv[-1]]
         with open(self.calls / "calls.tsv", "a", encoding="utf-8") as f:   # ai-ask が 1 行足すのを真似る
@@ -140,7 +145,7 @@ class RouteSeparationTest(EvalTestCase):
         gpt, gem = by[("P4", "gpt-cli")], by[("P4", "gemini-api")]
         self.assertEqual((gpt["呼び方"], gpt["道具立て"], gpt["中の指示"], gpt["費用の形"]), ("cli", "ai-ask+codex", "あり", "定額"))
         self.assertEqual((gem["呼び方"], gem["道具立て"], gem["中の指示"], gem["費用の形"]), ("api", "ai-ask+llm", "なし", "従量"))
-        self.assertEqual((gpt["人格の渡し方"], gem["格"], gpt["格"]), ("prepend", "T1", "T2"))
+        self.assertEqual((gpt["人格の渡し方"], gem["格"], gpt["格"]), ("system", "T1", "T2"))
         # 従量だけ円を見積もる：(1480*1.5 + 390*7.5)/1e6*150 = 0.77 円。定額は金額を出さない
         self.assertEqual(gem["円の見積もり"], "0.77")
         self.assertEqual(gem["トークンの出どころ"], "報告")

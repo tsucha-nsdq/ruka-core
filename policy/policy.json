@@ -80,18 +80,18 @@
     },
     "gpt-cli": {
       "label": "GPT（ai-ask 経由・Codex CLI・定額）",
-      "adapter": "command", "sandbox": {"deny": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles/claude", "~/.claude", "~/.codex/memories*", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.config/suzune", "~/.config/rclone", "~/.config/mail-tidy", "~/.ollama/id_ed25519", "~/.local/state/ruka-eval"], "deny_extra": ["~/.config/op-connect"]}, "version_argv0": "codex", "argv": ["ai-ask", "--isolated", "--no-footer", "gpt"], "usage_from": "ai-ask", "usage_who": "gpt",
+      "adapter": "command", "sandbox": {"deny": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles/claude", "~/.claude", "~/.codex/memories*", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.config/suzune", "~/.config/rclone", "~/.config/mail-tidy", "~/.ollama/id_ed25519", "~/.local/state/ruka-eval"], "deny_extra": ["~/.config/op-connect"]}, "version_argv0": "codex", "argv": ["ai-ask", "--isolated", "--no-footer", "--system-file", "{system_file}", "--request-id", "{request_id}", "gpt"], "path": "{home}/worktrees/dotfiles-ai-ask/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:{home}/.local/bin", "request_id_prefix": "ruka-gpt", "usage_from": "ai-ask", "usage_who": "gpt",
       "route": "cli", "harness": "ai-ask+codex", "vendor": "openai", "model": "(ai-ask の既定)",
-      "tier": "T2", "system_mode": "prepend", "inner_prompt": true, "cost_basis": "定額",
+      "tier": "T2", "system_mode": "system", "inner_prompt": true, "cost_basis": "定額",
       "class": {"work": "experimental", "voice": "experimental"},
       "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
       "承認待ち": "実モデルへの送信の承認。ai-ask は質問の最後に一文を足すので、公平にするなら common_suffix に同じ一文を入れて全員に足す"
     },
     "gemini-api": {
       "label": "Gemini（ai-ask 経由・有料 API）",
-      "adapter": "command", "sandbox": {"deny": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles/claude", "~/.claude", "~/.codex/memories*", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.config/suzune", "~/.config/rclone", "~/.config/mail-tidy", "~/.ollama/id_ed25519", "~/.local/state/ruka-eval"], "deny_extra": ["~/.codex"]}, "argv": ["ai-ask", "--isolated", "--no-footer", "gemini"], "version_argv0": "llm", "usage_from": "ai-ask", "usage_who": "gemini",
+      "adapter": "command", "sandbox": {"deny": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles/claude", "~/.claude", "~/.codex/memories*", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.config/suzune", "~/.config/rclone", "~/.config/mail-tidy", "~/.ollama/id_ed25519", "~/.local/state/ruka-eval"], "deny_extra": ["~/.codex"]}, "argv": ["ai-ask", "--isolated", "--no-footer", "--system-file", "{system_file}", "--request-id", "{request_id}", "gemini"], "path": "{home}/worktrees/dotfiles-ai-ask/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:{home}/.local/bin", "request_id_prefix": "ruka-gemini", "version_argv0": "llm", "usage_from": "ai-ask", "usage_who": "gemini",
       "route": "api", "harness": "ai-ask+llm", "vendor": "google", "model": "(ai-ask の既定)",
-      "tier": "T1", "system_mode": "prepend", "inner_prompt": false, "cost_basis": "従量",
+      "tier": "T1", "system_mode": "system", "inner_prompt": false, "cost_basis": "従量",
       "class": {"work": "experimental", "voice": "experimental"},
       "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
       "承認待ち": "実モデルへの送信と課金（数十円）の承認。月の上限は ai-ask の決まりがそのまま効く"
