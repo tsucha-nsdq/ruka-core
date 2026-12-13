@@ -122,7 +122,7 @@ def build_env(target: dict, workdir: Path) -> dict:
     src = os.environ
     allow = list(BASE_ENV_ALLOW) + [n for n in target.get("env_allow", []) if not NEVER_PASS.search(n)]
     env = {n: src[n] for n in allow if n in src}
-    env["PATH"] = target.get("path") or DEFAULT_PATH.format(home=src.get("HOME", ""))
+    env["PATH"] = (target.get("path") or DEFAULT_PATH).format(home=src.get("HOME", ""))   # path にも {home} を書ける
     env["TMPDIR"] = str(workdir)
     # 決まった値を入れる変数（CLI の機能を切るためのもの。鍵・トークンは入れない）
     for name, value in (target.get("env_set") or {}).items():
