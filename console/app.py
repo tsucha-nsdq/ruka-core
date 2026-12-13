@@ -133,9 +133,12 @@ def _uncited(check) -> int:
     """answer_check の「出典が無い数」。形が違えば 0（出さない）。"""
     if not isinstance(check, dict):
         return 0
-    v = check.get("uncited_numbers", check.get("uncited"))
-    n = len(v) if isinstance(v, list) else v
-    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+    def count(v):
+        n = len(v) if isinstance(v, list) else v
+        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+    if "facts_without_source" in check or "unknown_sources" in check:   # ruka_core.project.check_answer の形
+        return count(check.get("facts_without_source")) + count(check.get("unknown_sources"))
+    return count(check.get("uncited_numbers", check.get("uncited")))
 
 
 def _proposals(path: Path) -> list:
