@@ -1,4 +1,5 @@
 import copy
+import unittest
 import datetime as dt
 import json
 import os
@@ -357,3 +358,23 @@ class ConsultChatTest(HubMixin, NoOutsideTestCase):
         self.assertEqual(chatcli.main(["new", "c1", "--project", "ruka-core", "--hub", str(self.hub)]), 0)
         self.assertEqual(chat.load_session("c1")["project"], "ruka-core")
         self.assertEqual(chatcli.main(["new", "c2", "--project", "ruka-core", "--hub", str(self.tmp / "none")]), 2)
+
+
+class CouncilHeadingPrefixTest(unittest.TestCase):
+    """Council の記録の見出しは「## 決めごと（日時・承認…）」のように続きが付く。頭で合わせて、必ず入れる。"""
+
+    def test_heading_with_suffix_is_picked(self):
+        import tempfile, shutil
+        from pathlib import Path
+        from ruka_core import project
+        hub = Path(tempfile.mkdtemp(prefix="pack-council-"))
+        self.addCleanup(shutil.rmtree, hub, True)
+        (hub / "docs/00_overview").mkdir(parents=True)
+        (hub / "docs/00_overview/現在地と計画.md").write_text("---\nlast_updated: 2026-12-14\nverified: 2026-12-14\n---\n# 現在地\n本文\n", encoding="utf-8")
+        (hub / "notes/council").mkdir(parents=True)
+        (hub / "notes/council/2026-12-14-議題.md").write_text(
+            "# 議題\n\n## 進行役（るか）のまとめ（2026-12-14 03:20）\n- まとめ\n\n## 決めごと（2026-12-14 03:4x、承認）\n1. 結論そのもの\n",
+            encoding="utf-8")
+        pack = project.build_pack(hub)
+        self.assertTrue(any(s["path"].startswith("notes/council/") for s in pack["sources"]))
+        self.assertIn("結論そのもの", pack["text"])
