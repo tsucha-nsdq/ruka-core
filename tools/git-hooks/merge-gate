@@ -12,7 +12,8 @@ branch=$(git symbolic-ref --short -q HEAD || echo "")
 [ "$branch" = "main" ] || exit 0
 gd=$(git rev-parse --git-dir)
 log="$gd/merge-gate.tsv"
-if [ ! -f "$gd/MERGE_HEAD" ]; then
+mode=${1:-commit}            # pre-merge-commit は merge、pre-commit は commit（マージの衝突を直したあとのコミットは MERGE_HEAD がある）
+if [ "$mode" != "merge" ] && [ ! -f "$gd/MERGE_HEAD" ]; then
   echo "merge-gate: main には直接コミットしない（作業ブランチを切って、マージで入れる）" >&2
   exit 1
 fi
@@ -20,7 +21,12 @@ if ! git diff --quiet; then
   echo "merge-gate: 作業ツリーに、マージに入らない変更がある。テストの対象がずれるので止める" >&2
   exit 1
 fi
-target=$(cat "$gd/MERGE_HEAD" | head -1)
+# 対象のコミット：MERGE_HEAD（衝突のあと）か、git merge が渡す GIT_REFLOG_ACTION（"merge <ブランチ>"）から
+if [ -f "$gd/MERGE_HEAD" ]; then
+  target=$(head -1 "$gd/MERGE_HEAD")
+else
+  target=$(git rev-parse -q --verify "${GIT_REFLOG_ACTION#merge }^{commit}" 2>/dev/null || echo "?")
+fi
 tree=$(git write-tree)
 out=$(mktemp -d)/t.txt
 /usr/bin/python3 -m unittest discover -s tests > "$out" 2>&1
