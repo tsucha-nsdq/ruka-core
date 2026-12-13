@@ -170,6 +170,7 @@ class CommandAdapter:
 
     def ask(self, system: str, user: str) -> Reply:
         workdir = Path(tempfile.mkdtemp(prefix="ruka-eval-cwd-"))   # mkdtemp は 0700 で作る
+        self.last_workdir = str(workdir)                              # A2 の例外の判定のため（その回の実際の道）
         try:
             env = build_env(self.target, workdir)
             argv = [resolve_command(self.argv[0], env)] + self.argv[1:]

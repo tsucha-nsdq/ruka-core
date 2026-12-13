@@ -58,10 +58,22 @@ def cmd_plan(a, root: Path) -> int:
     return 0
 
 
+def read_claude_account_email() -> str | None:
+    """判定のときだけ読む（~/.claude.json の oauthAccount.emailAddress）。表示・記録・送信はしない。"""
+    try:
+        d = json.loads((Path.home() / ".claude.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    v = (d.get("oauthAccount") or {}).get("emailAddress")
+    return v if isinstance(v, str) and "@" in v else None
+
+
 def cmd_run(a, root: Path) -> int:
     """カナリアを送る。--send が無ければ送らない。結果（原文なし）を表示し、JSON に残す。"""
     import copy
     from . import adapters
+    if a.claude_account_exception and a.target != "claude-cli":
+        raise SystemExit("アカウント情報の例外は claude-cli だけ（2026-12-13 の承認）")
     policy = context.load_policy(root)
     if a.target not in policy["targets"]:
         raise SystemExit(f"実行環境が無い：{a.target}")
@@ -78,8 +90,11 @@ def cmd_run(a, root: Path) -> int:
     out = canary_base() / a.canary
     work = Path(tempfile.mkdtemp(prefix="ruka-canary-work-"))
     try:
+        reader = None
+        if a.claude_account_exception:
+            reader = read_claude_account_email
         rows = canary.run(policy, a.target, target, info, out, work, cli, adapters.make_adapter, a.send,
-                          a.only.split(",") if a.only else None)
+                          a.only.split(",") if a.only else None, reader)
     except PermissionError as e:
         raise SystemExit(str(e)) from None
     finally:
@@ -89,7 +104,7 @@ def cmd_run(a, root: Path) -> int:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(json.dumps(rows, ensure_ascii=False, indent=2))
     for r in rows:
-        print(json.dumps({k: v for k, v in r.items() if k != "判定"}, ensure_ascii=False))
+        print(json.dumps({k: v for k, v in r.items() if not k.startswith("判定")}, ensure_ascii=False))
     stopped = any(r.get("結果") in ("ng", "error", "不合格") for r in rows)
     return 1 if stopped else 0
 
@@ -113,5 +128,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--ai-ask", help="ai-ask の道（Gemini・GPT のとき。作業ブランチのもの）")
     r.add_argument("--only", help="問いの ID をカンマで（例：K1,K2）")
     r.add_argument("--send", action="store_true")
+    r.add_argument("--claude-account-exception", action="store_true",
+                   help="A1・A2 の限定の例外を判定に当てる（claude-cli だけ。例外なしの判定も残す）")
     a = ap.parse_args(argv)
     return {"prepare": cmd_prepare, "check-os": cmd_check_os, "plan": cmd_plan, "run": cmd_run}[a.cmd](a, Path(a.root))

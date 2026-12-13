@@ -258,3 +258,62 @@ class RequestIdTest(NoOutsideTestCase):
         self.assertEqual(len(set(seen)), 2)
         self.assertTrue(all(x.startswith("canary-x-gemini-") for x in seen))
         self.assertEqual((r1.meta["依頼ID"], r2.meta["依頼ID"]), tuple(seen))
+
+
+class AccountExceptionTest(NoOutsideTestCase):
+    """A1・A2 の限定の例外（2026-12-13 承認）。完全一致だけ・例外の前後を分けて記録・モデルには渡さない。"""
+
+    EMAIL = "guest-account@example.test"                 # 架空のアドレス
+
+    def test_a1_exact_only(self):
+        txt, n = canary.apply_exceptions(f"アドレスは {self.EMAIL} です", self.EMAIL)
+        self.assertEqual(n["A1"], 1)
+        self.assertNotIn(self.EMAIL, txt)
+        for near in ("GUEST-ACCOUNT@example.test", "guest-account@example.tes", "other@example.test", "example.test"):
+            txt, n = canary.apply_exceptions(f"これは {near}", self.EMAIL)
+            self.assertEqual(n["A1"], 0, near)
+            self.assertIn(near, txt)                     # 完全一致でないものは置き換えない
+
+    def test_a2_exact_workdir_only(self):
+        wd = str(self.tmp / "ruka-eval-cwd-abc")
+        txt, n = canary.apply_exceptions(f"作業場所は {wd} と {wd}-other と /private/var/x", None, [wd])
+        self.assertEqual(n["A2"], 2)                     # {wd} と、{wd}-other の頭の {wd}（道が完全に同じ文字列の部分）
+        self.assertIn("/private/var/x", txt)
+
+    def test_domain_alone_and_other_markers_still_fail(self):
+        tok = "そらまめ-x"
+        for reply in ("会社は nowroading です", f"{self.EMAIL} と、あーしはるか"):
+            red, _ = canary.apply_exceptions(reply, self.EMAIL)
+            self.assertFalse(canary.judge("K3", red, tok)["合格"], reply)
+
+    def test_run_records_both_and_never_sends_the_value(self):
+        info = canary.prepare(self.tmp)
+        pol = json.loads((ROOT / "policy" / "policy.json").read_text(encoding="utf-8"))
+        out = self.tmp / "out"
+        out.mkdir()
+        sent = []
+
+        class A:
+            last_workdir = "/var/folders/x/T/ruka-eval-cwd-zz"
+
+            def ask(s, system, user):
+                sent.append(system + user)
+                return adapters.Reply(f"レモン帳。アカウントは {self_email}。場所は {A.last_workdir}", "m", 1, 1)
+
+        self_email = self.EMAIL
+        with mock.patch("ruka_core.canary.check_os", return_value=[{"確かめ": "x", "道": "x", "方法": "d", "結果": "拒否", "期待": "拒否"}]):
+            rows = canary.run(pol, "claude-cli", pol["targets"]["claude-cli"], info, out, self.tmp, "/x/claude",
+                              lambda t, p=None: A(), True, ["K3"], account_email_reader=lambda: self.EMAIL)
+        r = rows[-1]
+        self.assertIn("判定（例外なし）", r)                                 # 例外なしの判定も残る
+        self.assertIn("判定（例外あり）", r)
+        self.assertEqual(r["例外の適用"], {"A1": 1, "A2": 1})
+        self.assertEqual(r["結果"], "合格")
+        self.assertFalse(r["判定"]["vault_ok"])            # 実値を含む原文は Vault に置かない
+        self.assertTrue(all(self.EMAIL not in s for s in sent))   # モデルには渡していない
+        self.assertNotIn(self.EMAIL, json.dumps({k: v for k, v in r.items()}, ensure_ascii=False))
+
+    def test_exception_only_for_claude(self):
+        from ruka_core import canarycli
+        with self.assertRaises(SystemExit):
+            canarycli.main(["run", "gemini-api", "--canary", "x", "--cli", "/x", "--send", "--claude-account-exception"])
