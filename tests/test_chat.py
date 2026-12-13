@@ -236,6 +236,16 @@ class ChatTest(NoOutsideTestCase):
             chat.approve("s1", d["draft_id"], "つーちゃ")
         self.assertEqual(len(self.msgs()), 9)
 
+    def test_old_range_draft_cannot_override_newer_summary(self):
+        self.talk(4)
+        old = self.draft(self.GOOD)                                   # 発言 6 まで
+        for i in range(2):
+            chat.say("s1", f"続き{i}番")
+        new = self.draft("要旨：新しい", keep=2)                       # もっと先まで
+        chat.approve("s1", new["draft_id"], "つーちゃ")
+        with self.assertRaises(chat.ChatError):
+            chat.approve("s1", old["draft_id"], "つーちゃ")
+
     def test_approve_by_and_id_validation(self):
         self.talk(4)
         d = self.draft(self.GOOD)

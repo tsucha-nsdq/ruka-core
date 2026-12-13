@@ -358,6 +358,9 @@ def approve(session_id: str, draft_id: str, by: str) -> dict:
         raise ChatError("根拠の発言が無い項目がある（人が直すなら、人の要約として作り直す）")
     if _row_hashes(session_id, d["covers_from"], d["covers_until"]) != d["range_sha256"]:
         raise ChatError("下書きを作ったあとに、範囲の発言が変わった。作り直す")
+    last = latest_summary(msgs)
+    if last and int(last.get("covers_until") or 0) >= int(d["covers_until"]):   # 古い範囲の下書きで新しい要約を上書きしない
+        raise ChatError(f"もっと新しい要約（#{last.get('covers_until')} まで）がもう承認されている。この下書きは古い")
     body = draft_text(d)
     if not body.strip():
         raise ChatError("要約が空")
