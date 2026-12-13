@@ -153,6 +153,86 @@ class ConsoleTest(unittest.TestCase):
         self.assertNotRegex((STATIC / "index.html").read_text(encoding="utf-8"), r"<script(?![^>]*\bsrc=)")
         self.assertIn("承認は Suzune で", (STATIC / "app.js").read_text(encoding="utf-8"))
 
+    # 段 B
+    def hub(self, text):
+        hub = self.tmp / "hub"
+        (hub / "docs/00_overview").mkdir(parents=True, exist_ok=True)
+        (hub / "docs/00_overview/現在地と計画.md").write_text(text, encoding="utf-8")
+        p = mock.patch.dict(os.environ, {"RUKA_CONSOLE_HUB": str(hub)})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_project_api(self):
+        self.hub('---\ntitle: "x"\nlast_updated: 2026-12-14\n---\n# 見出し\n\n| a | b |\n|---|---|\n| 1 | **2** |\n')
+        d = self.get("/api/project").json()
+        self.assertEqual((d["blocked"], d["last_updated"]), (False, "2026-12-14"))
+        self.assertIn("| 1 | **2** |", d["text"])
+        self.assertNotIn("title:", d["text"])
+
+    def test_project_blocked_and_off_sections(self):
+        key = "sk-ant-api03-" + "A" * 40
+        self.hub(f"---\nlast_updated: 2026-12-13\n---\n本文 {key}\n")
+        r = self.get("/api/project")
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertTrue(d["blocked"])
+        self.assertIsNone(d["text"])
+        self.assertEqual(d["last_updated"], "2026-12-13")
+        self.assertNotIn(key, r.text)
+        self.hub(f"---\nlast_updated: 2026-12-13\n---\n公開\n%%share:off%%\n{key}\n%%share:on%%\n")
+        d = self.get("/api/project").json()
+        self.assertFalse(d["blocked"])
+        self.assertNotIn(key, d["text"])
+        self.hub("---\nlast_updated: 2026-12-13\n---\n%%share:off%%\n開きっぱなし\n")
+        self.assertTrue(self.get("/api/project").json()["blocked"])
+
+    def test_project_missing_404_and_auth(self):
+        with mock.patch.dict(os.environ, {"RUKA_CONSOLE_HUB": str(self.tmp / "nohub")}):
+            self.assertEqual(self.get("/api/project").status_code, 404)
+        self.assertEqual(self.get("/api/project", {}).status_code, 403)
+
+    def test_council_list_readable(self):
+        d = council.agenda_dir("a1")
+        (d / "decisions.md").write_text("# 決めごとの案\n\n1. " + "あ" * 200 + "\n承認：つーちゃ 2026-12-14（名前の指定）\n", encoding="utf-8")
+        (d / "open.md").write_text("# 割れたまま\n- 一つ目\n- 二つ目\n", encoding="utf-8")
+        row = self.get("/api/council").json()[0]
+        self.assertEqual((len(row["conclusion"]), row["conclusion_approved"], row["open_count"]), (120, True, 2))
+        self.assertEqual(row["yen"], round(row["yen"], 2))
+
+    def test_council_yen_two_digits_and_no_home(self):
+        d = council.agenda_dir("a1")
+        (d / "transcript.md").write_text("見た：/Users/someone/work/x.txt と /Users/other", encoding="utf-8")
+        (d / "ledger.jsonl").write_text(json.dumps({"yen": 0.123456, "status": "ok"}) + "\n", encoding="utf-8")
+        with mock.patch.object(council, "status", return_value={"approval": "x", "rounds_done": [1], "calls": 1,
+                                                                "yen": 0.123456, "stop": False}):
+            self.assertEqual(self.get("/api/council").json()[0]["yen"], 0.12)
+        det = self.get("/api/council/a1")
+        self.assertNotIn("/Users/", det.text)
+        self.assertIn("~/work/x.txt", det.json()["transcript"])
+
+    def test_chat_pack_check_proposals(self):
+        mp = chat.session_dir("c1") / "messages.jsonl"
+        rows = [{"seq": 1, "time": "t1", "speaker": "つーちゃ", "model": "", "text": "q"},
+                {"seq": 2, "time": "t2", "speaker": "るか", "model": "m-old", "text": "a1"},
+                {"seq": 3, "time": "t3", "speaker": "るか", "model": "m-new", "text": "a2",
+                 "pack": {"sources": [{"name": "A", "last_updated": "2026-12-14"}, {"name": "B", "last_updated": "2026-12-10"}]},
+                 "answer_check": {"uncited_numbers": [3, 7]}}]
+        mp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+        (chat.session_dir("c1") / "proposals.jsonl").write_text(
+            json.dumps({"time": "t3", "text": "<i>変更案</i>"}, ensure_ascii=False) + "\nbroken\n", encoding="utf-8")
+        d = self.get("/api/chats/c1").json()
+        self.assertEqual((d["last_model"], d["pack_oldest"]), ("m-new", "2026-12-10"))
+        self.assertEqual([m["uncited"] for m in d["messages_list"]], [0, 0, 2])
+        self.assertEqual(d["proposals"], [{"time": "t3", "text": "<i>変更案</i>"}])
+
+    def test_chat_without_pack(self):
+        d = self.get("/api/chats/c1").json()
+        self.assertEqual((d["last_model"], d["pack_oldest"], d["proposals"]), (None, None, []))
+
+    def test_frontend_tab_order(self):
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r'data-view="(\w+)"', html), ["chats", "project", "council", "status"])
+
 
 if __name__ == "__main__":
     unittest.main()

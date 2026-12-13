@@ -28,7 +28,7 @@ id は `[A-Za-z0-9_-]{1,64}` だけ。
 
 ## API（GET のみ）
 
-`/api/chats`・`/api/chats/{id}`・`/api/council`・`/api/council/{id}`・`/api/status`・`/healthz`
+`/api/chats`・`/api/chats/{id}`・`/api/project`（`RUKA_CONSOLE_HUB` のハブの「現在地と計画」。ruka-share の検査に当たれば表示しない）・`/api/council`・`/api/council/{id}`・`/api/status`・`/healthz`
 
 ## テスト
 

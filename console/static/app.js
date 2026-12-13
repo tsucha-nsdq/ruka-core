@@ -33,11 +33,86 @@ function block(label, text) {
   return s;
 }
 
+function details(label, body) {
+  const d = el("details");
+  d.appendChild(el("summary", "", label));
+  d.appendChild(body);
+  return d;
+}
+
+// 小さな Markdown 変換（見出し・表・箇条書き・太字だけ）。DOM と textContent だけで組む。
+function inline(parent, text) {
+  text.split(/(\*\*[^*]+\*\*)/).forEach(part => {
+    if (!part) return;
+    if (part.length > 4 && part.startsWith("**") && part.endsWith("**")) parent.appendChild(el("strong", "", part.slice(2, -2)));
+    else parent.appendChild(document.createTextNode(part));
+  });
+}
+
+function cells(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+}
+
+function renderMarkdown(text) {
+  const root = el("div", "md");
+  const lines = text.split("\n");
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const h = /^(#{1,4})\s+(.*)$/.exec(line);
+    if (h) { const e = el("h" + h[1].length); inline(e, h[2]); root.appendChild(e); i++; continue; }
+    if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
+      const t = el("table");
+      const hr = el("tr");
+      cells(line).forEach(c => { const th = el("th"); inline(th, c); hr.appendChild(th); });
+      t.appendChild(hr);
+      i += 2;
+      while (i < lines.length && /^\s*\|/.test(lines[i])) {
+        const tr = el("tr");
+        cells(lines[i]).forEach(c => { const td = el("td"); inline(td, c); tr.appendChild(td); });
+        t.appendChild(tr);
+        i++;
+      }
+      root.appendChild(t);
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      const ul = el("ul");
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        const li = el("li");
+        inline(li, lines[i].replace(/^\s*[-*]\s+/, ""));
+        ul.appendChild(li);
+        i++;
+      }
+      root.appendChild(ul);
+      continue;
+    }
+    if (line.trim()) { const p = el("p"); inline(p, line.replace(/^>\s?/, "")); root.appendChild(p); }
+    i++;
+  }
+  return root;
+}
+
+async function renderProject() {
+  const detail = document.getElementById("detail");
+  const p = await get("/api/project");
+  clear(detail);
+  detail.appendChild(el("h2", "", "プロジェクト：Ruka Core"));
+  detail.appendChild(el("p", "meta", "確認日 " + (p.last_updated || "不明")));
+  if (p.blocked) detail.appendChild(el("p", "note", p.message));
+  else detail.appendChild(renderMarkdown(p.text));
+}
+
 async function renderList() {
   const list = document.getElementById("list");
   const detail = document.getElementById("detail");
   document.body.dataset.view = view;
   try {
+    if (view === "project") {
+      clear(list);
+      await renderProject();
+      return;
+    }
     if (view === "status") {
       clear(list);
       const s = await get("/api/status");
@@ -67,11 +142,19 @@ async function renderList() {
     rows.forEach(r => {
       const sub = view === "chats"
         ? [r.role, r.tier, "→" + r.target, r.messages + " 発言", r.last_time].join(" ・ ")
-        : [r.approval, r.assurance || "-", "回 " + r.rounds.join(","), "呼出 " + r.calls, r.yen + " 円", r.stop ? "STOP" : ""]
+        : ["残り " + r.open_count, "回 " + r.rounds.join(","), r.yen.toFixed(2) + " 円", r.stop ? "STOP" : ""]
             .filter(Boolean).join(" ・ ");
-      const title = view === "chats" ? r.id : r.id + "  " + r.question;
-      list.appendChild(item(title, sub, () => { current = r.id; renderDetail(); }, current === r.id));
+      const title = view === "chats" ? r.id : r.question;
+      const b = item(title, sub, () => { current = r.id; renderList(); }, current === r.id);
+      if (view === "council") {
+        b.insertBefore(el("div", "card-head", "結論：" + (r.conclusion ? r.conclusion + (r.conclusion_approved ? "（承認済み）" : "（未承認）") : "まだ無い")),
+          b.children[1]);
+        const info = el("div", "sub", [r.approval, r.assurance || "-", "呼出 " + r.calls, r.id].join(" ・ "));
+        b.appendChild(info);
+      }
+      list.appendChild(b);
     });
+    if (!current && view === "chats" && rows.length) current = rows[0].id;
     if (current) renderDetail();
   } catch (e) {
     clear(list);
@@ -81,30 +164,43 @@ async function renderList() {
 
 async function renderDetail() {
   const detail = document.getElementById("detail");
-  if (view === "status" || !current) return;
+  if (view === "status" || view === "project" || !current) return;
   try {
     const d = await get((view === "chats" ? "/api/chats/" : "/api/council/") + encodeURIComponent(current));
     clear(detail);
     detail.appendChild(el("h2", "", d.id));
     if (view === "chats") {
+      const strip = el("div", "strip");
+      strip.appendChild(el("span", "", "今のモデル：" + (d.last_model || "（まだ返事なし）") + " → " + d.target));
+      if (d.pack_oldest) strip.appendChild(el("span", "", "資料の確認日時（いちばん古い）：" + d.pack_oldest));
+      detail.appendChild(strip);
       detail.appendChild(el("p", "meta", d.drafts));
+      (d.proposals || []).forEach(pr => {
+        const box = el("div", "proposal");
+        box.appendChild(el("h3", "", "案（未決定）" + (pr.time ? "  " + pr.time : "")));
+        box.appendChild(el("pre", "", pr.text));
+        detail.appendChild(box);
+      });
       if (d.summary) detail.appendChild(block("承認済みの要約（#" + d.summary.covers_from + "〜#" + d.summary.covers_until + "・" + d.summary.approved_by + "）", d.summary.text));
       d.messages_list.forEach(m => {
         const box = el("div", "msg");
         box.appendChild(el("div", "who", m.speaker + (m.model ? "（" + m.model + "）" : "") + "  " + m.time));
         box.appendChild(el("pre", "", m.text));
+        if (m.uncited) box.appendChild(el("div", "who warn", "出典の無い数 " + m.uncited + " 件"));
         detail.appendChild(box);
       });
     } else {
       detail.appendChild(el("p", "note", "承認は Suzune で（この画面からはできません）"));
       detail.appendChild(block("問い", d.question));
       detail.appendChild(block("参加者", d.participants.map(p => p.name + "（" + p.target + "・" + p.role + "）").join("\n")));
-      detail.appendChild(block("上限", JSON.stringify(d.limits)));
-      detail.appendChild(block("議事録", d.transcript));
-      Object.keys(d.answers).forEach(rd =>
-        Object.keys(d.answers[rd]).forEach(who => detail.appendChild(block(rd + " " + who, d.answers[rd][who]))));
       detail.appendChild(block("決めごとの案", d.decisions));
       detail.appendChild(block("割れたまま", d.open));
+      const more = el("div");
+      more.appendChild(block("上限", JSON.stringify(d.limits)));
+      more.appendChild(block("議事録", d.transcript));
+      Object.keys(d.answers).forEach(rd =>
+        Object.keys(d.answers[rd]).forEach(who => more.appendChild(block(rd + " " + who, d.answers[rd][who]))));
+      detail.appendChild(details("詳細（上限・議事録・各回の答え）", more));
     }
   } catch (e) {
     clear(detail);

@@ -16,7 +16,7 @@ if str(REPO) not in sys.path:
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 
-from ruka_core import chat, context, council
+from ruka_core import chat, context, council, share
 
 STATIC = Path(__file__).resolve().parent / "static"
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -84,6 +84,21 @@ def style_css():
     return FileResponse(STATIC / "style.css", media_type="text/css; charset=utf-8")
 
 
+HOME_RE = re.compile(r"/Users/[^/\s]+")
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _tilde(v):
+    """家の道（/Users/名前）を ~ に置き換える（文字列・リスト・辞書をたどる）。"""
+    if isinstance(v, str):
+        return HOME_RE.sub("~", v)
+    if isinstance(v, list):
+        return [_tilde(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _tilde(x) for k, x in v.items()}
+    return v
+
+
 def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
@@ -108,6 +123,35 @@ def chats():
     return out
 
 
+def _sources(m: dict) -> list:
+    pack = m.get("pack")
+    src = pack.get("sources") if isinstance(pack, dict) else None
+    return [x for x in src if isinstance(x, dict)] if isinstance(src, list) else []
+
+
+def _uncited(check) -> int:
+    """answer_check の「出典が無い数」。形が違えば 0（出さない）。"""
+    if not isinstance(check, dict):
+        return 0
+    v = check.get("uncited_numbers", check.get("uncited"))
+    n = len(v) if isinstance(v, list) else v
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+def _proposals(path: Path) -> list:
+    out = []
+    for line in _read(path).splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            text = row.get("text") or row.get("proposal") or row.get("body")
+            if isinstance(text, str) and text:
+                out.append({"time": str(row.get("time") or ""), "text": text})
+    return out
+
+
 @app.get("/api/chats/{sid}")
 def chat_detail(sid: str):
     check_id("chats", sid)
@@ -127,10 +171,19 @@ def chat_detail(sid: str):
                         n_drafts += 1
                 except (OSError, ValueError):
                     n_drafts += 1
+    talk = [m for m in msgs if not chat.is_summary(m)]
+    replies = [m for m in talk if m.get("model")]
+    last = replies[-1] if replies else None
+    dates = [x.get("last_updated") for x in (_sources(last) if last else [])]
+    dates = [x for x in dates if isinstance(x, str) and x]
     return {**_chat_summary(sid, info, msgs),
+            "last_model": (last.get("model") if last else None),
+            "pack_oldest": (min(dates) if dates else None),
+            "proposals": _proposals(chat.session_dir(sid) / "proposals.jsonl"),
             "messages_list": [{"seq": m.get("seq"), "speaker": m.get("speaker"), "model": m.get("model", ""),
-                               "time": m.get("time"), "text": m.get("text", "")}
-                              for m in msgs if not chat.is_summary(m)],
+                               "time": m.get("time"), "text": m.get("text", ""),
+                               "uncited": _uncited(m.get("answer_check"))}
+                              for m in talk],
             "summary": ({"text": summ.get("text", ""), "covers_from": summ.get("covers_from"),
                          "covers_until": summ.get("covers_until"), "approved_by": summ.get("approved_by"),
                          "approved_at": summ.get("approved_at")} if summ else None),
@@ -158,8 +211,14 @@ def council_list():
             assurance = json.loads((d / "approval.json").read_text(encoding="utf-8")).get("assurance")
         except (OSError, ValueError):
             assurance = None
-        out.append({"id": aid, "question": ag["question"][:80], "approval": st["approval"], "assurance": assurance,
-                    "rounds": st["rounds_done"], "calls": st["calls"], "yen": st["yen"], "stop": st["stop"]})
+        items = council.decision_items(d)
+        first = items[0] if items else None
+        head = re.sub(r"^\s*\d+[.)]\s*", "", first["text"]).strip()[:120] if first else None
+        n_open = sum(1 for x in _read(d / "open.md").splitlines() if re.match(r"\s*(?:[-*]|\d+[.)])\s+\S", x))
+        out.append(_tilde({"id": aid, "question": ag["question"][:80], "approval": st["approval"], "assurance": assurance,
+                           "rounds": st["rounds_done"], "calls": st["calls"], "yen": round(float(st["yen"]), 2),
+                           "stop": st["stop"], "conclusion": head,
+                           "conclusion_approved": bool(first and first["approved"]), "open_count": n_open}))
     return out
 
 
@@ -172,9 +231,35 @@ def council_detail(aid: str):
     if adir.is_dir():
         for rd in sorted(adir.glob("round-*")):
             answers[rd.name] = {f.stem: _read(f) for f in sorted(rd.glob("*.txt"))}
-    return {"id": aid, "question": ag["question"], "participants": ag["participants"], "limits": ag["limits"],
-            "transcript": _read(d / "transcript.md"), "answers": answers,
-            "decisions": _read(d / "decisions.md"), "open": _read(d / "open.md")}
+    return _tilde({"id": aid, "question": ag["question"], "participants": ag["participants"], "limits": ag["limits"],
+                   "transcript": _read(d / "transcript.md"), "answers": answers,
+                   "decisions": _read(d / "decisions.md"), "open": _read(d / "open.md")})
+
+
+HUB_DEFAULT = "~/obsidian/Omnicore/10_PROJECTS/13_MY_PROJECTS/Ruka Core"
+PROJECT_DOC = "docs/00_overview/現在地と計画.md"
+FRONT_RE = re.compile(r"\A---\n(.*?)\n---\n?", re.S)
+
+
+@app.get("/api/project")
+def project():
+    hub = Path(os.path.expanduser(os.environ.get("RUKA_CONSOLE_HUB") or HUB_DEFAULT))
+    raw = _read(hub / PROJECT_DOC)
+    if not raw:
+        raise HTTPException(404)
+    m = FRONT_RE.match(raw)
+    front, body = (m.group(1), raw[m.end():]) if m else ("", raw)
+    lu = re.search(r"^last_updated:\s*(\S+)\s*$", front, re.M)
+    day = lu.group(1).strip("\"'") if lu else ""
+    last_updated = day if DATE_RE.fullmatch(day) else None
+    try:
+        body, _ = share.strip_sections(body, PROJECT_DOC)
+        hits = share.scan_text(body) or share.scan_text(front)
+    except share.ShareError:
+        hits = [(0, "unclosed")]
+    if hits:
+        return {"blocked": True, "last_updated": last_updated, "text": None, "message": "検査に当たったので表示しない"}
+    return {"blocked": False, "last_updated": last_updated, "text": _tilde(body), "message": None}
 
 
 def _git(*args: str) -> str:
