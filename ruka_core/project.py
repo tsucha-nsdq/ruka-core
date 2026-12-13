@@ -23,6 +23,12 @@ DEFAULT_MAX_CHARS = 24000
 FM_RE = re.compile(r"\A---\n(.*?)\n---\n?", re.S)
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
 PROPOSAL_KINDS = ("変更案", "作業の依頼案")
+DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+FILE_DAY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-|$)")
+
+
+class ProjectPackError(Exception):
+    """パックを作れない（必須の資料だけで上限を超える）。送らない。"""
 
 
 def _frontmatter(raw: str) -> tuple:
@@ -84,23 +90,29 @@ def _scan_kinds(text: str) -> list:
     return sorted({k for _, k in share.scan_text(text)})
 
 
-def _dates_of(fm: dict, real: Path) -> tuple:
-    """(更新日, 確認日 or None, mtime)。更新日は last_updated（無ければ mtime）、確認日は verified（内容を確かめた日）だけ。"""
-    mtime = dt.datetime.fromtimestamp(real.stat().st_mtime)
+def _day(v, today: dt.date | None = None):
+    """YYYY-MM-DD の形で実在する日だけ。today より未来なら無効（None）。"""
+    if not isinstance(v, str) or not DAY_RE.fullmatch(v):
+        return None
+    try:
+        d = dt.date.fromisoformat(v)
+    except ValueError:
+        return None
+    return None if today and d > today else v
 
-    def day(v):
-        try:
-            dt.date.fromisoformat(v or "")
-            return v
-        except ValueError:
-            return None
-    return (day(fm.get("last_updated")) or mtime.strftime("%Y-%m-%d"), day(fm.get("verified")),
+
+def _dates_of(fm: dict, real: Path, today: dt.date | None = None) -> tuple:
+    """(更新日, 確認日 or None, mtime)。更新日は last_updated（無ければ mtime）、確認日は verified（内容を確かめた日）だけ。
+    確認日は未来なら無効（None）。"""
+    mtime = dt.datetime.fromtimestamp(real.stat().st_mtime)
+    return (_day(fm.get("last_updated")) or mtime.strftime("%Y-%m-%d"), _day(fm.get("verified"), today),
             mtime.strftime("%Y-%m-%dT%H:%M:%S"))
 
 
 def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS) -> dict:
-    """優先：①現在地と計画（全文）②決定事項（新しい節から）③Council の結論（新しいファイルから）④未解決事項（最新の 2 節）。
-    落とす順は ④ → ③の古いもの → ②の古いもの。①と③の最新 1 つは、入りきらなくても残す。"""
+    """入れる順：①現在地と計画（全文）③の最新 1 つ（必須）→ ②決定事項（新しい節から）→ ③Council の結論（新しいファイル順）
+    → ④未解決事項（最新の 2 節）。上限に入りきらなくなったら、以降を全部落とす（落とす順は ④ → ③の古いもの → ②）。
+    必須（①と③の最新 1 つ）だけで max_chars を超えるときは、切り詰めずに ProjectPackError（送らない）。"""
     hub = Path(hub)
     now = now or dt.datetime.now()
     withheld: list = []
@@ -116,7 +128,7 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS) -> di
             withheld.append({"path": rel, "reason": "抜く区間が閉じていない"})
             return None
         fm, text = _frontmatter(body)
-        updated, verified, mtime = _dates_of(fm, real)
+        updated, verified, mtime = _dates_of(fm, real, now.date())
         chunks = []
         for label, t in pick(text):
             kinds = _scan_kinds(t)
@@ -147,7 +159,10 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS) -> di
     cons = []
     if cdir.is_dir():
         cons = [d for d in (load(f"{COUNCIL_DIR}/{p.name}", council) for p in sorted(cdir.glob("*.md"))) if d]
-    cons.sort(key=lambda d: (d["updated"], d["path"]), reverse=True)     # ファイルの新しい順
+    def newness(d):                                                  # ファイル名の頭の日付 → last_updated → mtime
+        m = FILE_DAY_RE.match(Path(d["path"]).stem)
+        return (m.group(1) if m and _day(m.group(1)) else d["updated"], d["path"])
+    cons.sort(key=newness, reverse=True)                             # ファイルの新しい順
     opn = load(OPEN_ITEMS, lambda t: list(reversed(split_sections(t, 2)))[:2])
 
     # 入れる順（上限に入りきらなくなったら、それ以降を全部落とす）。ov と cons[0] は必ず残す
@@ -161,6 +176,9 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS) -> di
         order += [(d, c, False) for c in d["chunks"]]
     if opn:
         order += [(opn, c, False) for c in opn["chunks"]]
+    need = sum(len(t) + len(label) + 8 for _, (label, t), req in order if req)
+    if need > max_chars:
+        raise ProjectPackError(f"必須の資料だけで上限（{max_chars} 字）を超える（{need} 字）。送らない")
     used, full = 0, False
     keep: dict = {}
     dropped: list = []

@@ -265,7 +265,8 @@ class AnswerCheckShapeTest(unittest.TestCase):
         self.assertEqual(A._cite_info({"citations": True, "unknown_sources": "S1"}), {"citations": 0, "unknown_sources": []})
 
 
-SAY_H = {**H, "Origin": "http://testserver", "X-Ruka-Console": "1"}
+BASE = "http://127.0.0.1:8765"
+SAY_H = {**H, "Origin": BASE, "X-Ruka-Console": "1"}
 REAL_ASK = adapters.MockAdapter.ask
 
 
@@ -290,7 +291,7 @@ class SayTest(unittest.TestCase):
         chat.new_session("hidden", project="ruka-core", hub=hub)
         (self.tmp / "console").mkdir()
         (self.tmp / "console" / "allow.json").write_text(json.dumps({"chats": ["pj", "plain"]}), encoding="utf-8")
-        self.client = TestClient(console_app.app)
+        self.client = TestClient(console_app.app, base_url=BASE)
         self.calls = []
         self.reply = "資料では済みが A。［出典 S1］\n\n変更案：計画を直す。"
 
@@ -308,20 +309,38 @@ class SayTest(unittest.TestCase):
     # 認証
     def test_auth_headers_origin(self):
         self.assertEqual(self.post(headers={}).status_code, 403)
-        self.assertEqual(self.post(headers={"Tailscale-User-Login": "other@example.com", "Origin": "http://testserver",
+        self.assertEqual(self.post(headers={"Tailscale-User-Login": "other@example.com", "Origin": BASE,
                                             "X-Ruka-Console": "1"}).status_code, 403)
-        self.assertEqual(self.post(headers={**H, "Origin": "http://testserver"}).status_code, 403)         # X-Ruka-Console 無し
-        self.assertEqual(self.post(headers={**H, "Origin": "http://testserver", "X-Ruka-Console": "0"}).status_code, 403)
+        self.assertEqual(self.post(headers={**H, "Origin": BASE}).status_code, 403)         # X-Ruka-Console 無し
+        self.assertEqual(self.post(headers={**H, "Origin": BASE, "X-Ruka-Console": "0"}).status_code, 403)
         self.assertEqual(self.post(headers={**H, "X-Ruka-Console": "1"}).status_code, 403)                  # Origin 無し
         self.assertEqual(self.post(headers={**SAY_H, "Origin": "http://evil.example"}).status_code, 403)
+        self.assertEqual(self.post(headers={"X-Ruka-Console": "1", "Origin": BASE}).status_code, 403)       # 利用者の名前のヘッダー無し
         self.assertEqual(self.calls, [])
         self.assertEqual(chat.read_messages("pj"), [])
         self.assertEqual(self.post().status_code, 200)
+
+    def test_host_and_origin_scheme_port(self):
+        """env が無いとき：Host は 127.0.0.1:ポート／localhost:ポート だけ。Origin はスキーム・ホスト・ポートまで一致。"""
+        n = iter(range(100))
+        ok = lambda base, origin: self.client.post(      # noqa: E731
+            base + "/api/chats/pj/say", json={"text": "x", "key": f"key-host-{next(n):04d}"},
+            headers={**SAY_H, "Origin": origin}).status_code
+        self.assertEqual(ok("http://localhost:8765", "http://localhost:8765"), 200)
+        self.assertEqual(ok("http://localhost:8765", "http://127.0.0.1:8765"), 200)
+        self.assertEqual(ok("http://127.0.0.1:8765", "https://127.0.0.1:8765"), 403)     # スキーム
+        self.assertEqual(ok("http://127.0.0.1:8765", "http://127.0.0.1:9999"), 403)      # ポート
+        self.assertEqual(ok("http://127.0.0.1:8765", "http://127.0.0.1"), 403)           # ポート無し
+        self.assertEqual(ok("http://evil.example:8765", "http://evil.example:8765"), 403)  # rebinding：Host が手元の名前でない
+        self.assertEqual(ok("http://127.0.0.1.evil.example:8765", "http://127.0.0.1.evil.example:8765"), 403)
+        self.assertEqual(len(self.calls), 2)
 
     def test_origin_env(self):
         os.environ["RUKA_CONSOLE_ORIGIN"] = "https://console.example.ts.net"
         self.assertEqual(self.post().status_code, 403)                                                       # Host と同じでも env が優先
         self.assertEqual(self.post(headers={**SAY_H, "Origin": "https://console.example.ts.net"}).status_code, 200)
+        self.assertEqual(self.post(headers={**SAY_H, "Origin": "http://console.example.ts.net"}).status_code, 403)   # スキーム
+        self.assertEqual(self.post(headers={**SAY_H, "Origin": "https://console.example.ts.net:8443"}).status_code, 403)
 
     # 書ける会話
     def test_not_allowed_or_no_project(self):
@@ -334,7 +353,7 @@ class SayTest(unittest.TestCase):
 
     def test_bad_body(self):
         for body in ({"text": "", "key": "key-0001-aaaa"}, {"text": "x"}, {"text": "x", "key": "短い"},
-                     {"text": "x", "key": "key-0001-aaaa", "target": "../x"}, {"text": "あ" * 8001, "key": "key-0001-aaaa"}, []):
+                     {"text": "x", "key": "key-0001-aaaa", "target": "../x"}, {"text": "x", "key": "key-0001-aaaa", "target": "mock"}, {"text": "x", "key": "key-0001-aaaa", "target": None}, {"text": "あ" * 8001, "key": "key-0001-aaaa"}, []):
             self.assertEqual(self.post(body=body).status_code, 400, body)
         self.assertEqual(self.calls, [])
 
@@ -390,19 +409,23 @@ class SayTest(unittest.TestCase):
         f = chat.session_dir("pj") / "say-keys.jsonl"
         digest = __import__("hashlib").sha256("今どこ？".encode("utf-8")).hexdigest()
         f.write_text(json.dumps({"key": "key-0001-aaaa", "sha256": digest, "status": "受付", "seq": None,
-                                 "time": time.time()}) + "\n", encoding="utf-8")
+                                 "target": "mock", "time": time.time()}) + "\n", encoding="utf-8")
         r = self.post()
         self.assertEqual((r.status_code, r.json()["status"]), (202, "受付"))
         self.assertEqual(self.calls, [])
+        self.assertEqual(console_app.PENDING_SECONDS, 900)
+        f.write_text(json.dumps({"key": "key-0001-aaaa", "sha256": digest, "status": "受付", "seq": None,
+                                 "target": "mock", "time": time.time() - 700}) + "\n", encoding="utf-8")
+        self.assertEqual(self.post().status_code, 202)                            # 600 秒を超えても 900 秒まではまだ処理中
 
     def test_old_pending_becomes_unknown_and_never_retried(self):
         f = chat.session_dir("pj") / "say-keys.jsonl"
         digest = __import__("hashlib").sha256("今どこ？".encode("utf-8")).hexdigest()
         f.write_text(json.dumps({"key": "key-0001-aaaa", "sha256": digest, "status": "受付", "seq": None,
-                                 "time": time.time() - 601}) + "\n", encoding="utf-8")
+                                 "target": "mock", "time": time.time() - 901}) + "\n", encoding="utf-8")
         for _ in range(2):
             r = self.post()
-            self.assertEqual((r.status_code, r.json()["status"]), (200, "不明"))
+            self.assertEqual((r.status_code, r.json()["status"]), (502, "不明"))
         self.assertEqual(self.calls, [])                                        # 自動で再試行しない
         self.assertEqual(chat.read_messages("pj"), [])
         rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()]
@@ -417,9 +440,59 @@ class SayTest(unittest.TestCase):
             r = self.post()
             self.assertEqual((r.status_code, r.json()["status"]), (502, "不明"))
             self.assertNotIn("SECRET-PACK-TEXT", r.text)
+            self.assertNotIn("新しいキーで送り直す", r.text)
+            self.assertIn("会話の記録を確かめてから、必要なら送り直す", r.json()["message"])
             r2 = self.post()
-        self.assertEqual((r2.status_code, r2.json()["status"]), (200, "不明"))
+        self.assertEqual((r2.status_code, r2.json()["status"]), (502, "不明"))        # 照会も 502
         self.assertEqual(len(self.calls), 1)
+
+    def test_error_after_model_call_is_unknown(self):
+        """モデルを呼んだあとの失敗（返事の書き込みなど）は「失敗」ではなく「不明」（502）。"""
+        with mock.patch.object(chat.project, "check_answer", side_effect=OSError("disk")):
+            r = self.post()
+        self.assertEqual((r.status_code, r.json()["status"]), (502, "不明"))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.post().status_code, 502)
+        self.assertEqual(len(self.calls), 1)
+        rows = [json.loads(x) for x in (chat.session_dir("pj") / "say-keys.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([x["status"] for x in rows], ["受付", "不明"])
+
+    def test_broken_ledger_stops_without_calling(self):
+        f = chat.session_dir("pj") / "say-keys.jsonl"
+        f.write_text("これは JSON ではない\n", encoding="utf-8")
+        r = self.post()
+        self.assertEqual((r.status_code, r.json()["status"]), (503, "失敗"))
+        self.assertEqual(r.json()["message"], "台帳が壊れている。人が確かめる")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(f.read_text(encoding="utf-8"), "これは JSON ではない\n")           # 追記もしない
+
+    def test_same_key_different_target_409(self):
+        self.post()
+        chat.switch("pj", "claude-cli")
+        self.assertEqual(self.post().status_code, 409)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_fixed_reasons_only(self):
+        r = self.post(body={"text": "x" * 7999 + "あ", "key": "key-0006-ffff"})
+        self.assertEqual(r.status_code, 200)
+        r = self.post(body={"text": "鍵は sk-ant-api03-" + "A" * 40, "key": "key-0007-gggg"})
+        self.assertEqual(r.json()["message"], "秘密らしい並びがある")
+        # 上限超え（資料）：現在地と計画だけで max_chars を超える
+        with mock.patch.object(chat.project, "DEFAULT_MAX_CHARS", 5):
+            def small(hub, **kw):
+                return real_build(hub, max_chars=5)
+            real_build = chat.project.build_pack
+            with mock.patch.object(chat.project, "build_pack", small):
+                r = self.post(body={"text": "y", "key": "key-0008-hhhh"})
+        self.assertEqual((r.status_code, r.json()["message"]), (422, "資料が上限を超える"))
+        # 想定外の ChatError の文は返さない
+        with mock.patch.object(chat, "say", side_effect=chat.ChatError("/Users/someone/x の詳細")):
+            r = self.post(body={"text": "z", "key": "key-0009-iiii"})
+        self.assertEqual(r.json()["message"], "その他の理由で送る前に止めた")
+        self.assertNotIn("someone", r.text)
+        led = (chat.session_dir("pj") / "say-keys.jsonl").read_text(encoding="utf-8")
+        self.assertIn("~/x の詳細", led)                                               # 記録には残る（家の道は ~）
+        self.assertNotIn("someone", led)
 
     def test_gate_stop_is_failure_without_secrets(self):
         r = self.post(body={"text": "鍵は sk-ant-api03-" + "A" * 40, "key": "key-0001-aaaa"})
@@ -434,7 +507,11 @@ class SayTest(unittest.TestCase):
     def test_real_target_is_closed(self):
         """policy の本物の送り先は今も閉じている（enabled・project_ok が無い）。Console からは送れない。"""
         r = self.post(body={"text": "x", "key": "key-0003-cccc", "target": "claude-cli"})
+        self.assertEqual(r.status_code, 400)                                     # body の target は受け付けない
+        chat.switch("pj", "claude-cli")                                          # 送り先は会話の session.json だけ
+        r = self.post(body={"text": "x", "key": "key-0003-cccc"})
         self.assertEqual((r.status_code, r.json()["status"]), (422, "失敗"))
+        self.assertEqual(r.json()["message"], "送り先の承認が無い")
         self.assertEqual(self.calls, [])
         pol = json.loads((console_app.REPO / "policy/policy.json").read_text(encoding="utf-8"))
         self.assertIs(pol["targets"]["claude-cli"]["project_ok"], False)
@@ -448,10 +525,11 @@ class SayTest(unittest.TestCase):
             seen["send"] = send
             raise chat.ChatError("止めた")
         with mock.patch.object(chat, "say", spy):
-            self.post(body={"text": "x", "key": "key-0004-dddd", "target": "claude-cli"})
-            self.assertTrue(seen["send"])
             self.post(body={"text": "x", "key": "key-0005-eeee"})
             self.assertFalse(seen["send"])
+            chat.switch("pj", "claude-cli")
+            self.post(body={"text": "x", "key": "key-0004-dddd"})
+            self.assertTrue(seen["send"])
         self.assertIs(chat.say, orig)
 
     def test_end_to_end_mock_flow(self):
