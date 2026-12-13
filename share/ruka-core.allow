@@ -14,8 +14,6 @@ docs/10_spec/AI間資料共有設計.md
 docs/10_spec/Ruka Council設計案.md
 docs/10_spec/クラウドモデル比較試験計画.md
 docs/10_spec/クラウドモデル隔離の検証計画.md
-docs/10_spec/GPT隔離方式の比較.md
-docs/10_spec/ai-ask変更案.md
 docs/40_build/外部コードレビュー_Phase1_2026-12-13.md
 docs/40_build/コードレビュー対応_2026-12-13.md
 docs/40_build/ruka-chatとruka-councilのモック実装_2026-12-13.md
