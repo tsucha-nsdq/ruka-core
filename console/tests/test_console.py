@@ -66,7 +66,7 @@ class ConsoleTest(unittest.TestCase):
         r = self.get("/healthz", {})
         self.assertEqual((r.status_code, r.text), (200, "ok"))
 
-    # 書き込みの口は say の 1 つだけ
+    # 書き込みの口は say と、端末の登録（モデルを呼ばない）の 2 つだけ
     def test_only_one_write_route(self):
         routes = [r for r in console_app.app.routes if hasattr(r, "methods")]
         self.assertTrue(routes)
@@ -74,7 +74,7 @@ class ConsoleTest(unittest.TestCase):
         for r in routes:
             if not set(r.methods) <= {"GET", "HEAD"}:
                 writes.append((r.path, tuple(sorted(r.methods))))
-        self.assertEqual(writes, [("/api/chats/{sid}/say", ("POST",))])
+        self.assertEqual(sorted(writes), [("/api/chats/{sid}/say", ("POST",)), ("/api/devices/register", ("POST",))])
         self.assertEqual(self.client.post("/api/chats", headers=H).status_code, 405)
         self.assertEqual(self.client.delete("/api/chats/c1", headers=H).status_code, 405)
         self.assertEqual(self.client.put("/api/chats/c1/say", headers=H).status_code, 405)
@@ -980,3 +980,33 @@ class PlaywrightMultiChatTest(unittest.TestCase):
         # 切り替えの競合：取得を始めた会話ではなくなったあとに届いた応答は捨てる
         self.assertEqual(out["held"], 1)
         self.assertEqual(out["h2_after_race"], "unk")
+
+
+@unittest.skipUnless(PW_PY.exists() and (PW_HOME / "browsers").is_dir(), "Playwright が無い")
+class PlaywrightLayoutTest(unittest.TestCase):
+    """iPhone 15 Pro の形：送信ボタンがタブに隠れない・キーボード（高さ 360）でも見えて押せる・送信できる。Gen3 の幅では列ごとにスクロール。"""
+
+    setUp = PlaywrightXssTest.setUp
+    stop = PlaywrightXssTest.stop
+
+    def test_send_button_visible_and_clickable(self):
+        env = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(PW_HOME / "browsers")}
+        r = subprocess.run([str(PW_PY), str(Path(__file__).with_name("pw_layout.py")),
+                            f"http://127.0.0.1:{self.port}/", OWNER],
+                           capture_output=True, text=True, timeout=180, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertLessEqual(out["viewport"]["width"], 760)
+        for k in ("initial", "keyboard", "after_send"):
+            o = out[k]
+            self.assertTrue(o["hit"], f"{k}: 送信ボタンの中心がボタンではない（隠れている）")
+            self.assertTrue(o["inside"], f"{k}: 送信ボタンが画面の外")
+            self.assertLessEqual(o["bottom"], o["navTop"] + 1, f"{k}: 送信ボタンがタブに重なる")
+            self.assertLessEqual(o["pageScroll"], 1, f"{k}: ページ全体がスクロールする")
+        self.assertEqual(out["keyboard"]["vh"], 360)
+        self.assertGreaterEqual(out["msgs_after"], out["msgs_before"] + 2)       # 返事が出た
+        self.assertIn("返事が来た", out["status"])
+        d = out["desktop"]
+        self.assertLessEqual(d["pageScroll"], 1)                                  # ページ全体はスクロールしない
+        self.assertEqual((d["list"], d["detail"]), ("auto", "auto"))              # 列ごとに別々にスクロール
+        self.assertTrue(d["composeInside"])

@@ -12,11 +12,45 @@ function el(tag, cls, text) {
 
 async function get(path) {
   const r = await fetch(path, { cache: "no-store" });
+  if (r.status === 401) showUnregistered();
   if (!r.ok) throw new Error(r.status);
   return r.json();
 }
 
 function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+// 端末の合言葉が無い・失効（401）。画面のほかの部分は空にして、登録のしかたを出す
+function showUnregistered() {
+  const d = document.getElementById("detail");
+  clear(d);
+  clear(document.getElementById("list"));
+  document.getElementById("compose").hidden = true;
+  const n = el("div", "note", "この端末は登録されていない。AriaServer で `ruka-console-device add` を打って、出たコードを ");
+  n.appendChild(document.createTextNode("登録の画面（/register）に入れる。"));
+  d.appendChild(n);
+  const b = el("button", "item", "登録の画面を開く");
+  b.type = "button";
+  b.onclick = () => location.assign("/register");
+  d.appendChild(b);
+}
+
+// iPhone のキーボードが出ると visualViewport だけが縮む。画面の高さ・位置を CSS 変数に写し、入力欄を見える位置に保つ
+function syncViewport() {
+  const vv = window.visualViewport;
+  const root = document.documentElement.style;
+  if (!vv) return;
+  root.setProperty("--vvh", vv.height + "px");
+  root.setProperty("--vvt", vv.offsetTop + "px");
+  if (document.activeElement && document.activeElement.id === "say-text") {
+    document.getElementById("say-text").scrollIntoView({ block: "nearest" });
+  }
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", syncViewport);
+  window.visualViewport.addEventListener("scroll", syncViewport);
+}
+window.addEventListener("resize", syncViewport);
+syncViewport();
 
 function item(title, sub, onclick, active) {
   const b = el("button", "item" + (active ? " active" : ""));
@@ -244,6 +278,7 @@ async function renderList() {
     if (current) renderDetail();
     updateCompose();
   } catch (e) {
+    if (e.message === "401") return;                             // showUnregistered が出している
     clear(list);
     list.appendChild(el("p", "empty", "読み込めませんでした（" + e.message + "）"));
   }
@@ -291,7 +326,7 @@ async function renderDetail() {
       detail.appendChild(details("詳細（上限・議事録・各回の答え）", more));
     }
   } catch (e) {
-    if (current !== sid || view !== v) return;
+    if (current !== sid || view !== v || e.message === "401") return;
     clear(detail);
     detail.appendChild(el("p", "empty", "読み込めませんでした（" + e.message + "）"));
   }
@@ -483,6 +518,11 @@ async function sendSay() {
 document.getElementById("say-recheck").onclick = () => inquire(current ? pendings[current] : null);
 
 document.getElementById("say-send").onclick = sendSay;
+
+// 入力欄にフォーカスしたら見える位置に（キーボードが出るのを待ってから）
+document.getElementById("say-text").addEventListener("focus", () => {
+  setTimeout(() => document.getElementById("say-text").scrollIntoView({ block: "nearest" }), 300);
+});
 
 document.querySelectorAll("#tabs button").forEach(b => {
   b.onclick = () => {

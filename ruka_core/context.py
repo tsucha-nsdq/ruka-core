@@ -14,7 +14,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -66,8 +69,58 @@ def read_md(path: Path) -> tuple[dict, str]:
     return meta, body
 
 
+class PolicyLocalError(RuntimeError):
+    """RUKA_POLICY_LOCAL（ファイルの外から重ねる設定）が読めない・信用できない。送らずに止める。"""
+
+
+# 重ねてよいのは、送り先ごとのこの 5 つだけ（型もここで決める）。argv・sandbox・url などは重ねられない
+LOCAL_OVERLAY_KEYS = {"enabled": bool, "verified": bool, "isolation_verified": bool,
+                      "isolation_record": dict, "project_ok": bool}
+
+
+def _apply_local(policy: dict) -> dict:
+    path = os.environ.get("RUKA_POLICY_LOCAL")
+    if not path:
+        return policy
+    p = Path(path)
+    try:
+        st = p.stat()
+    except OSError as e:
+        raise PolicyLocalError(f"RUKA_POLICY_LOCAL が読めない（{e.strerror}）") from None
+    if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600:
+        raise PolicyLocalError("RUKA_POLICY_LOCAL は通常のファイルで、権限が 0600 でなければ読まない")
+    try:
+        local = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise PolicyLocalError("RUKA_POLICY_LOCAL が JSON として読めない") from None
+    if not isinstance(local, dict):
+        raise PolicyLocalError("RUKA_POLICY_LOCAL の形が違う（{\"targets\": {名前: {...}}}）")
+    for k in local:
+        if k != "targets":
+            print(f"RUKA_POLICY_LOCAL: キー {k!r} は重ねない（無視）", file=sys.stderr)
+    targets = local.get("targets", {})
+    if not isinstance(targets, dict):
+        raise PolicyLocalError("RUKA_POLICY_LOCAL の targets の形が違う")
+    base = policy.get("targets", {})
+    for name, over in targets.items():
+        if name not in base:
+            print(f"RUKA_POLICY_LOCAL: 送り先 {name!r} は policy.json に無い（無視。新しい送り先は作れない）", file=sys.stderr)
+            continue
+        if not isinstance(over, dict):
+            print(f"RUKA_POLICY_LOCAL: {name!r} の形が違う（無視）", file=sys.stderr)
+            continue
+        for k, v in over.items():
+            typ = LOCAL_OVERLAY_KEYS.get(k)
+            if typ is None or not isinstance(v, typ):
+                print(f"RUKA_POLICY_LOCAL: {name}.{k} は重ねない（無視）", file=sys.stderr)
+                continue
+            base[name][k] = v
+    return policy
+
+
 def load_policy(root: Path = ROOT) -> dict:
-    return json.loads((Path(root) / "policy" / "policy.json").read_text(encoding="utf-8"))
+    policy = json.loads((Path(root) / "policy" / "policy.json").read_text(encoding="utf-8"))
+    return _apply_local(policy)
 
 
 def scan_secrets(text: str) -> list[str]:

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 雛形。@@...@@ を実際の値に置き換えてから ~/Library/LaunchAgents/com.tsucha.ruka-console.plist に置く（deploy/console/README.md）。
+     置き換えたファイルは git に入れない（利用者の名前・Tailscale のホスト名が入る） -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.tsucha.ruka-console</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@@HOME@@/ruka-console-run/deploy/console/run.sh</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>@@HOME@@/Library/Logs/ruka-console/console.log</string>
+  <key>StandardErrorPath</key>
+  <string>@@HOME@@/Library/Logs/ruka-console/console.err.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>RUKA_CONSOLE_OWNER</key>
+    <string>@@OWNER@@</string>
+    <key>RUKA_CONSOLE_ORIGIN</key>
+    <string>@@ORIGIN@@</string>
+    <key>RUKA_CONSOLE_REQUIRE_DEVICE</key>
+    <string>1</string>
+    <key>RUKA_POLICY_LOCAL</key>
+    <string>@@POLICY_LOCAL@@</string>
+    <key>RUKA_CONSOLE_STATE</key>
+    <string>@@STATE@@</string>
+  </dict>
+</dict>
+</plist>
