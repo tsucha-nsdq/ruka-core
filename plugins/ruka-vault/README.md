@@ -14,33 +14,28 @@ Vault の資料のうち、許可リストに載ったものだけを ChatGPT �
 秘密の形・ホスト名・Tailscale・家の IP・家の道・Vault の道・会社名・メールアドレスに当たった資料は、search と fetch から外れる。
 読んだ記録は `~/.local/state/ruka-vault-mcp/access.log`（0600。時刻・道具・道・件数だけ。本文は残さない）。
 
-## 入れ方（Gen3）
+## 入れ方（Gen3、2026-12-14 に確かめた形）
 
-最初はダミーの資料 1 本（`dummy-hub/接続テスト.md`）だけで、つながるかを確かめる。
+**プラグインとして入れても、中の MCP は起動しなかった**（この版の ChatGPT Desktop では、プラグインの `mcp.json` の STDIO が読まれない）。
+Desktop は Codex の設定 `~/.codex/config.toml` の `[mcp_servers.*]` を起動するので、そこに直接書く。
 
-1. AriaServer からフォルダを写す（Gen3 の `~/.codex/plugins` が無ければ先に作る）
+1. フォルダを Gen3 に写す：`mkdir -p ~/ruka-marketplace/plugins && scp -r aria:~/MyProjects/ruka-core/plugins/ruka-vault ~/ruka-marketplace/plugins/`
+2. 設定の控えを取って、1 ブロック足す：
    ```bash
-   scp -r <AriaServer の ruka-core>/plugins/ruka-vault <Gen3>:~/.codex/plugins/ruka-vault
+   cp ~/.codex/config.toml ~/.codex/config.toml.bak-$(date +%Y%m%d)
+   cat >> ~/.codex/config.toml <<EOF
+
+   [mcp_servers.ruka-vault]
+   command = "/usr/bin/python3"
+   args = ["$HOME/ruka-marketplace/plugins/ruka-vault/server/ruka_vault_mcp.py"]
+   EOF
    ```
-2. `~/.agents/plugins/marketplace.json` を作る（OpenAI の資料の例のとおり。違っていたら資料に合わせて直す）
-   ```json
-   {
-     "name": "ruka-local",
-     "interface": {"displayName": "Ruka"},
-     "plugins": [
-       {
-         "name": "ruka-vault",
-         "source": {"source": "local", "path": "~/.codex/plugins/ruka-vault"},
-         "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
-         "category": "Productivity"
-       }
-     ]
-   }
-   ```
-   `path` が `~` を受け付けなければ絶対の道に直す。
-3. ChatGPT Desktop を立ち上げ直す
-4. Plugins の画面で ruka-vault を入れる
-5. 「ruka-vault の get_manifest を使って」と頼む。`接続テスト.md` が 1 件出れば成功。「fetch で読んで」で合言葉が読める
+3. ChatGPT Desktop を ⌘Q で終了して開き直す
+4. 新しいチャットで「ruka-vault の get_manifest を使って」。`接続テスト.md` が 1 件出れば成功
+
+- 「カスタム MCP サーバーを追加」の画面は URL かトンネルだけで、STDIO は入れられない
+- 「マーケットプレイスを追加」（ローカルのフォルダ）でプラグインは入るが、上のとおり MCP は起動しなかった（`plugin.json`・`mcp.json` は残してある。版が上がって読まれるようになったら、こちらに寄せる）
+- iPhone・Web の ChatGPT からは使えない（Desktop の手元で動く MCP のため）
 
 ## Vault につなぐ
 
