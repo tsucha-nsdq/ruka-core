@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "ruka-vault",
+  "version": "0.1.0",
+  "description": "Vault の承認済みの資料（許可リストに載ったものだけ）を、読むだけで ChatGPT に見せる MCP サーバー"
+}
