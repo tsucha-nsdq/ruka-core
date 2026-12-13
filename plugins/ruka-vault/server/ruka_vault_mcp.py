@@ -81,13 +81,28 @@ def resolve(value, base):
 def load_config(config_path):
     try:
         cfg = json.loads(Path(config_path).read_text(encoding="utf-8"))
-        hub, allow = cfg["hub"], cfg["allow"]
-        if not isinstance(hub, str) or not isinstance(allow, str) or not hub or not allow:
+        hub = cfg["hub"]
+        scope_all = cfg.get("scope") == "all"          # ハブの下の Markdown を全部（持ち主の指示 2026-12-14）。検査はそのまま
+        allow = cfg.get("allow")
+        if not isinstance(hub, str) or not hub:
+            raise ValueError
+        if not scope_all and (not isinstance(allow, str) or not allow):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
-        raise ToolError("config.json を読めない（hub と allow の道が要る）")
+        raise ToolError("config.json を読めない（hub と、allow の道か \"scope\": \"all\" が要る）")
     base = Path(config_path).resolve().parent
-    return resolve(hub, base), resolve(allow, base)
+    return resolve(hub, base), (None if scope_all else resolve(allow, base))
+
+
+def all_md(hub):
+    """ハブの下の .md を全部（隠しフォルダ・隠しファイルは除く）。許可リストと同じ形の (行, 道) で返す。"""
+    out = []
+    for p in sorted(hub.rglob("*.md")):
+        rel = p.relative_to(hub).as_posix()
+        if any(part.startswith(".") for part in rel.split("/")):
+            continue
+        out.append((len(out) + 1, rel))
+    return out
 
 
 def title_of(text):
@@ -110,14 +125,24 @@ def title_of(text):
 def load_docs(config_path):
     """読むたびの検査。(読める資料の一覧, 検査に当たった道の一覧)。許可リストの誤りは ToolError。"""
     hub, allow = load_config(config_path)
-    try:
-        allow_text = allow.read_text(encoding="utf-8")
-    except OSError:
-        raise ToolError("許可リストを読めない")
-    ok, bad = share.check_allow(share.parse_allow(allow_text), hub)
-    if bad:
-        raise ToolError("許可リストの誤りで止めた：" + " / ".join(bad))
     docs, withheld = [], []
+    if allow is None:                                   # scope: all：1 本ずつ同じ検査（ハブの外・シンボリックリンク・記憶など）を通し、だめなものは外す
+        if not hub.is_dir():
+            raise ToolError("ハブのフォルダが無い")
+        ok = []
+        for entry in all_md(hub):
+            good, bad = share.check_allow([entry], hub)
+            if bad:
+                withheld.append(entry[1])
+            ok += good
+    else:
+        try:
+            allow_text = allow.read_text(encoding="utf-8")
+        except OSError:
+            raise ToolError("許可リストを読めない")
+        ok, bad = share.check_allow(share.parse_allow(allow_text), hub)
+        if bad:
+            raise ToolError("許可リストの誤りで止めた：" + " / ".join(bad))
     for rel, real in ok:
         try:
             raw = real.read_text(encoding="utf-8")
