@@ -1,6 +1,7 @@
 # Ruka Console（第 1 段・見るだけ）
 
 ruka-chat の会話と ruka-council の議事録を、ブラウザで見る薄い画面。**書き込みの口は `POST /api/chats/{sid}/say` の 1 つだけ**（ほかは GET・HEAD）。say は利用者の名前のヘッダー・Origin（`RUKA_CONSOLE_ORIGIN`、無ければ Host と同じ源）・`X-Ruka-Console: 1` が要り、許可リストにあって `project` のある会話だけ。端末が作る一意の `key` で二重送信を防ぐ（同じキー・同じ本文は前の結果を返す／違う本文は 409／処理中は 202／10 分を超えた受付は「不明」で自動再試行しない）。
+Host は全部の要求（GET も）で確かめる（127.0.0.1／localhost＋ポート、または `RUKA_CONSOLE_ORIGIN` のホスト。healthz だけ対象外）。同じ会話への別のキーの送信が処理中なら 409（`say.inflight.lock`、モデルを呼ばない）。台帳が壊れた・読めないときは「不明」（503）。
 本人承認は Suzune だけ。ここに承認の口は作らない。ruka-core 本体は標準ライブラリだけのまま、FastAPI は `console/` の中だけ。
 
 - 127.0.0.1 だけで待つ。外への公開（`tailscale serve`）・常駐（LaunchAgent）はこの段では入れていない

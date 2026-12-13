@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
@@ -55,12 +56,32 @@ def check_id(kind: str, ident: str) -> str:
     return ident
 
 
+LOCAL_HOST_RE = re.compile(r"(127\.0\.0\.1|localhost):(\d{1,5})")
+
+
+def _host_ok(request: Request) -> bool:
+    """DNS rebinding 対策：Host は手元の名前（127.0.0.1／localhost＋ポート）か、RUKA_CONSOLE_ORIGIN のホストだけ。全部の要求にかける。"""
+    host = request.headers.get("host", "").lower()
+    want = os.environ.get("RUKA_CONSOLE_ORIGIN", "").rstrip("/")
+    if want:
+        u = urlsplit(want)
+        if not u.hostname:
+            return False
+        default = {"https": 443, "http": 80}.get(u.scheme)
+        ok = {u.netloc.lower()}
+        if u.port is None and default:
+            ok.add(f"{u.netloc.lower()}:{default}")
+        return host in ok
+    m = LOCAL_HOST_RE.fullmatch(host)
+    return bool(m) and 1 <= int(m.group(2)) <= 65535
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
     owner = os.environ.get("RUKA_CONSOLE_OWNER", "")
     if request.url.path == "/healthz":
         resp = await call_next(request)
-    elif not owner or request.headers.get("Tailscale-User-Login") != owner:
+    elif not owner or request.headers.get("Tailscale-User-Login") != owner or not _host_ok(request):
         resp = JSONResponse({"error": "forbidden"}, status_code=403)
     else:
         resp = await call_next(request)
@@ -332,9 +353,10 @@ def status():
 KEY_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 MAX_SAY_CHARS = 8000
 PENDING_SECONDS = 900           # 受付のまま、これを超えたら成否「不明」（モデルの呼び出しの時間切れ 600 秒より長く。自動で再試行しない）
-LOCAL_HOST_RE = re.compile(r"(127\.0\.0\.1|localhost):(\d{1,5})")
 UNKNOWN_MSG = "モデルを呼んだかどうか分からない。会話の記録を確かめてから、必要なら送り直す"
-LEDGER_BROKEN_MSG = "台帳が壊れている。人が確かめる"
+LEDGER_BROKEN_MSG = "台帳が壊れている・読めない。モデルを呼んだかどうか確かめられない。人が会話の記録を確かめる"
+NO_RECORD_MSG = "受付の記録が無い（まだ受け付けていない可能性もある）"
+BUSY_MSG = "この会話で処理中の送信がある"
 STOP_REASONS = {                # 止めた理由は、この決まった文だけを Console に返す（ChatError の文は返さない）
     "not_approved": "送り先の承認が無い",
     "secret": "秘密らしい並びがある",
@@ -355,7 +377,7 @@ def _origin_ok(request: Request) -> bool:
     want = os.environ.get("RUKA_CONSOLE_ORIGIN", "")
     if want:
         return origin == want.rstrip("/")
-    m = LOCAL_HOST_RE.fullmatch(request.headers.get("host", ""))     # DNS rebinding 対策：Host は手元の名前だけ
+    m = LOCAL_HOST_RE.fullmatch(request.headers.get("host", ""))     # Host は手元の名前だけ（ミドルウェアでも全部の要求に確認する）
     if not m or not 1 <= int(m.group(2)) <= 65535:
         return False
     return origin in (f"http://127.0.0.1:{m.group(2)}", f"http://localhost:{m.group(2)}")
@@ -421,6 +443,11 @@ def _unknown() -> JSONResponse:
     return JSONResponse({"status": "不明", "message": UNKNOWN_MSG}, status_code=502)
 
 
+def _ledger_unknown() -> JSONResponse:
+    """台帳が壊れている・読めない。呼んだかどうか分からない＝「不明」（キーは保持し、再送を促さない）。"""
+    return JSONResponse({"status": "不明", "message": LEDGER_BROKEN_MSG}, status_code=503)
+
+
 def _result(sid: str, last: dict) -> JSONResponse:
     st = last.get("status")
     if st == "完了":
@@ -473,22 +500,24 @@ def say_status(sid: str, key: str):
     try:
         chat.load_session(sid)
     except (chat.ChatError, OSError, ValueError):
-        raise HTTPException(404)
+        return JSONResponse({"status": "会話なし", "message": "この会話は無い"}, status_code=404)
     try:
         fd = os.open(_keys_path(sid), os.O_RDONLY)
+    except FileNotFoundError:
+        return JSONResponse({"status": "なし", "message": NO_RECORD_MSG}, status_code=404)
     except OSError:
-        return JSONResponse({"status": "なし", "message": "この送信は受け付けられていない"}, status_code=404)
+        return _ledger_unknown()                             # 読めない：呼んだかどうか分からない
     try:
         fcntl.flock(fd, fcntl.LOCK_SH)
         try:
             rows = _key_rows(fd)
-        except LedgerBroken:
-            return JSONResponse({"status": "失敗", "message": LEDGER_BROKEN_MSG}, status_code=503)
+        except (LedgerBroken, OSError):
+            return _ledger_unknown()
     finally:
         os.close(fd)
     mine = [r for r in rows if r.get("key") == key]
     if not mine:
-        return JSONResponse({"status": "なし", "message": "この送信は受け付けられていない"}, status_code=404)
+        return JSONResponse({"status": "なし", "message": NO_RECORD_MSG}, status_code=404)
     last = mine[-1]
     if last.get("status") == "受付" and time.time() - float(last.get("time") or 0) > PENDING_SECONDS:
         last = {**last, "status": "不明"}                    # 照会では台帳に書かない（POST のときに書く）
@@ -504,29 +533,58 @@ def _say_once(sid: str, text: str, key: str):
         raise HTTPException(403, "project の無い会話には書けない")
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     name = info["target"]
-    fd = _open_keys(sid)
+    try:
+        fd = _open_keys(sid)
+    except OSError:
+        return _ledger_unknown()
+    inflight = -1
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
             rows = _key_rows(fd)
-        except LedgerBroken:
-            return JSONResponse({"status": "失敗", "message": LEDGER_BROKEN_MSG}, status_code=503)   # 送らずに止める
+        except (LedgerBroken, OSError):
+            return _ledger_unknown()                          # 送らずに止める
         mine = [r for r in rows if r.get("key") == key]
         if mine:
-            if any(r.get("sha256") != digest or r.get("target") != name for r in mine):
+            if any(r.get("sha256") != digest or ("target" in r and r["target"] != name) for r in mine):
                 raise HTTPException(409, "同じキーで違う本文・送り先は送れない")
             last = mine[-1]
             if last.get("status") == "受付" and time.time() - float(last.get("time") or 0) > PENDING_SECONDS:
                 last = {**last, "status": "不明"}
-                _append_key_row(fd, {**last, "time": time.time()})
+                try:
+                    _append_key_row(fd, {**last, "time": time.time()})     # 状態が変わったときだけ足す
+                except OSError:
+                    return _ledger_unknown()
             return _result(sid, last)
+        try:                                                   # 同じ会話の別の送信が処理中なら、受付を残さずに断る（モデルを呼ばない）
+            inflight = os.open(chat.session_dir(sid) / "say.inflight.lock", os.O_RDWR | os.O_CREAT, 0o600)
+            os.fchmod(inflight, 0o600)
+            fcntl.flock(inflight, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(inflight)
+            inflight = -1
+            return JSONResponse({"status": "処理中あり", "message": BUSY_MSG}, status_code=409)
+        except OSError:
+            if inflight >= 0:
+                os.close(inflight)
+                inflight = -1
+            return _ledger_unknown()
         try:
             _append_key_row(fd, {"key": key, "sha256": digest, "target": name, "status": "受付", "seq": None,
                                  "time": time.time()})
         except OSError:
-            return JSONResponse({"status": "失敗", "message": LEDGER_BROKEN_MSG}, status_code=503)   # 受付が残せない＝呼ばない
+            os.close(inflight)
+            inflight = -1
+            return _ledger_unknown()                           # 受付が残せない＝呼ばない（ただし残ったかも確かめられないので「不明」）
     finally:
-        os.close(fd)                                          # 閉じれば鍵も外れる（処理中は鍵を持たない）
+        os.close(fd)                                          # 台帳の鍵は外す（処理中の鍵は inflight が持つ）
+    try:
+        return _call_model(sid, text, key, digest, name)
+    finally:
+        os.close(inflight)                                    # モデルの呼び出しが終わるまで持つ
+
+
+def _call_model(sid: str, text: str, key: str, digest: str, name: str):
     base = {"key": key, "sha256": digest, "target": name}
     try:
         policy = context.load_policy()

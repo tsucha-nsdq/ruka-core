@@ -167,9 +167,13 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS, sourc
     cons = []
     if cdir.is_dir():
         cons = [d for d in (load(f"{COUNCIL_DIR}/{p.name}", council) for p in sorted(cdir.glob("*.md"))) if d]
-    def newness(d):                                                  # ファイル名の頭の日付 → last_updated → mtime
+    today = now.date()
+
+    def newness(d):                                                  # ファイル名の頭の日付 → last_updated → mtime（未来の日付は使わない）
         m = FILE_DAY_RE.match(Path(d["path"]).stem)
-        return (m.group(1) if m and _day(m.group(1)) else d["updated"], d["path"])
+        if m and _day(m.group(1), today):
+            return (m.group(1), d["path"])
+        return (d["updated"] if _day(d["updated"], today) else d["mtime"][:10], d["path"])
     cons.sort(key=newness, reverse=True)                             # ファイルの新しい順
     opn = load(OPEN_ITEMS, lambda t: list(reversed(split_sections(t, 2)))[:2])
 
@@ -184,38 +188,50 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS, sourc
         order += [(d, c, False) for c in d["chunks"]]
     if opn:
         order += [(opn, c, False) for c in opn["chunks"]]
-    need = sum(len(t) + len(label) + 8 for _, (label, t), req in order if req)
+    docs = [x for x in [ov, dec, *cons, opn] if x]
+
+    def assemble(keep: dict, ids_: dict) -> tuple:                # 実際に送る文字列を組む（見出し・番号・区切りを含む）
+        sources, parts = [], []
+        for d in [x for x in docs if x["path"] in keep]:
+            if d["path"] not in ids_:
+                ids_[d["path"]] = f"S{len(ids_) + 1}"
+            sid = ids_[d["path"]]
+            src = {"id": sid, "path": d["path"], "title": d["title"], "updated": d["updated"],
+                   "verified": d["verified"], "mtime": d["mtime"], "sha256": d["sha256"]}
+            if d.get("verified_commit"):
+                src["verified_commit"] = d["verified_commit"]
+            sources.append(src)
+            mark = (f"［出典 {sid}：{d['title']}・更新日 {d['updated']}・確認日 {d['verified'] or 'なし'}"
+                    f"・sha256 {d['sha256'][:8]}］")
+            parts.append(mark + "\n" + "\n\n".join(t for _, t in keep[d["path"]]))
+        return sources, "\n\n".join(parts)
+
+    keep: dict = {}
+    for d, c, req in order:
+        if req:
+            keep.setdefault(d["path"], []).append(c)
+    need = len(assemble(keep, dict(ids))[1])
     if need > max_chars:
         raise ProjectPackError(f"必須の資料だけで上限（{max_chars} 字）を超える（{need} 字）。送らない")
-    used, full = 0, False
-    keep: dict = {}
+    full = False
     dropped: list = []
-    for d, (label, t), req in order:
-        cost = len(t) + len(label) + 8
-        if req or (not full and used + cost <= max_chars):
-            used += cost
-            keep.setdefault(d["path"], []).append((label, t))
-        else:
+    for d, c, req in order:
+        if req:
+            continue
+        if not full:
+            trial = {k: list(v) for k, v in keep.items()}
+            trial.setdefault(d["path"], []).append(c)
+            if len(assemble(trial, dict(ids))[1]) <= max_chars:
+                keep = trial
+                continue
             full = True
-            dropped.append(f"{d['title']}#{label}" if label else d["title"])
-    sources, parts = [], []
-    for d in [x for x in [ov, dec, *cons, opn] if x and x["path"] in keep]:
-        if d["path"] not in ids:
-            ids[d["path"]] = f"S{len(ids) + 1}"
-        sid = ids[d["path"]]
-        src = {"id": sid, "path": d["path"], "title": d["title"], "updated": d["updated"],
-               "verified": d["verified"], "mtime": d["mtime"], "sha256": d["sha256"]}
-        if d.get("verified_commit"):
-            src["verified_commit"] = d["verified_commit"]
-        sources.append(src)
-        mark = (f"［出典 {sid}：{d['title']}・更新日 {d['updated']}・確認日 {d['verified'] or 'なし'}"
-                f"・sha256 {d['sha256'][:8]}］")
-        parts.append(mark + "\n" + "\n\n".join(t for _, t in keep[d["path"]]))
+        dropped.append(f"{d['title']}#{c[0]}" if c[0] else d["title"])
+    sources, text = assemble(keep, ids)
     ovs = next((s for s in sources if s["path"] == OVERVIEW), None)
     stale = True                                    # 現在地と計画が読めない・確認日（verified）が無いときも「古い」扱い
     if ovs and ovs["verified"]:
         stale = (now.date() - dt.date.fromisoformat(ovs["verified"])).days > STALE_DAYS
-    return {"text": "\n\n".join(parts), "sources": sources, "withheld": withheld, "dropped": dropped,
+    return {"text": text, "sources": sources, "withheld": withheld, "dropped": dropped,
             "stale": stale, "built_at": now.strftime("%Y-%m-%dT%H:%M:%S"), "source_ids": ids}
 
 
