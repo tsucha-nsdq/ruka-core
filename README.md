@@ -18,6 +18,8 @@
 | `eval/rubric.md` | 採点基準（比較試験の答えを見る前に確定。版と sha256 を採点の記録に残す） |
 | `bin/ruka-context` | 共通コンテキストを組み立てる。**LLM を呼ばない** |
 | `bin/ruka-eval` | 問いを回す・記録する・旗を立てる・表にする。記録と表は **LLM を呼ばない** |
+| `bin/ruka-canary` | カナリアの準備（目印・架空の人格と記憶）と、手元の OS の囲いの確かめ（check-os）・送る文の下見（plan）。**送信しない** |
+| `ruka_core/sandbox.py` | OS の囲い（sandbox-exec、暫定の Default Allow＋拒む道。本当の道で書く） |
 | `tests/` | テスト（モックだけ。本物のコマンド・ネットワークを呼んだら落ちる） |
 
 ## 使い方
@@ -30,6 +32,9 @@ bin/ruka-eval run --cases A --targets mock --dry-run  # 関所だけ通して、
 bin/ruka-eval run --cases A --targets mock,mock-keigo # モックで 1 周（何も呼ばない）
 bin/ruka-eval grade <run_id> --case D1 --target mock --by つーちゃ --tone 2 --content 2
 bin/ruka-eval report <run_id>                         # 表（Markdown）。基準点（policy の baseline）は記憶の正確性の並びに入れない
+bin/ruka-canary prepare                               # カナリアのファイルを作る（~/.local/state/ruka-eval/canary/）
+bin/ruka-canary check-os <実行環境> --canary <ID> --cli <CLI>   # OS の囲いを手元で確かめる（中身は読まない・出さない）
+bin/ruka-canary plan <実行環境> --canary <ID>           # カナリアで送る文の下見（送らない）
 bin/ruka-eval blind <run_id>                          # モデル名を伏せた採点の表・用紙・対応表（<run_id>/blind-<伏せ ID>/）
 bin/ruka-eval unblind <blind のフォルダ> --by つーちゃ  # 書き込んだ用紙を対応表で戻して点を記録（grades-v2.tsv）
 /usr/bin/python3 -m unittest discover -s tests -t .   # テスト

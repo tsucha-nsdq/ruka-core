@@ -188,6 +188,8 @@ def payload_for(ctx, case, suffix: str, target: dict) -> tuple[str, str]:
     user = case.prompt + (("\n\n" + suffix) if suffix else "")
     if target.get("system_mode") == "prepend":
         return "", adapters.compose_prepend(ctx.body, user)
+    if target.get("system_mode") == "none":
+        return "", user
     return ctx.body, user
 
 
@@ -256,7 +258,7 @@ def cmd_run(a, root: Path) -> int:
                     ctxs[key] = context.build(role, t["tier"], "eval" if a.cases == "A" else None,
                                               a.memory, root, policy)
         checked = preflight(root, policy, names, picked, ctxs, a.cases)
-        made = {n: adapters.make_adapter(policy["targets"][n]) for n in names}
+        made = {n: adapters.make_adapter(policy["targets"][n], policy) for n in names}
     except (adapters.NotApproved, context.GateError) as e:
         print(f"ruka-eval: 止めた（何も呼んでいない）：{e}", file=sys.stderr)
         return 3

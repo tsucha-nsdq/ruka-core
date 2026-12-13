@@ -141,8 +141,9 @@ class CommandAdapter:
     prepend なら、人格を質問の頭に付けて標準入力で渡す（system の口が無い道具のため。ゆがみとして記録に残る）。
     """
 
-    def __init__(self, target: dict, timeout: int = 600):
+    def __init__(self, target: dict, timeout: int = 600, policy: dict | None = None):
         self.target = target
+        self.policy = policy or {}
         self.argv = list(target["argv"])
         self.system_mode = target.get("system_mode", "prepend")
         self.model = target.get("model", "")
@@ -155,7 +156,12 @@ class CommandAdapter:
         try:
             env = build_env(self.target, workdir)
             argv = [resolve_command(self.argv[0], env)] + self.argv[1:]
-            if self.system_mode == "system":
+            cwd = workdir
+            if self.target.get("cwd"):                 # 基準点（今のるか）は、ふだんの場所で動かす
+                cwd = Path(os.path.expanduser(self.target["cwd"]))
+            if self.system_mode == "none":             # 人格を渡さない（今のるかそのもの）
+                stdin = user
+            elif self.system_mode == "system":
                 sysfile = workdir / "system.md"
                 fd = os.open(sysfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -164,14 +170,20 @@ class CommandAdapter:
                 stdin = user
             else:
                 stdin = compose_prepend(system, user)
+            if self.target.get("sandbox"):            # OS の囲い（決まりはその回のフォルダに 0600 で置く）
+                from . import sandbox
+                prof = sandbox.write_profile(workdir / "sandbox.sb", sandbox.deny_list(self.policy, self.target))
+                argv = sandbox.wrap(argv, str(prof))
             before = ai_ask_row_count() if self.usage_from == "ai-ask" else None
             r = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=self.timeout,
-                               cwd=str(workdir), env=env)
+                               cwd=str(cwd), env=env)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
         if r.returncode != 0:
             # CLI の出力は記録に入れない（秘密が混ざりうる）。中身は .detail にだけ持つ
             raise CommandFailed(f"{os.path.basename(argv[0])} が終了コード {r.returncode}", (r.stderr or r.stdout))
+        if self.target.get("output") == "claude-json":
+            return parse_claude_json(r.stdout, self.model)
         reply = Reply(r.stdout.strip(), self.model)
         if self.usage_from == "ai-ask":
             u, note = read_ai_ask_usage_since(self.usage_who, before)
@@ -182,6 +194,29 @@ class CommandAdapter:
         else:
             reply.usage_note = "報告なし"
         return reply
+
+
+def parse_claude_json(out: str, model: str = "") -> Reply:
+    """`claude -p --output-format json` の 1 つの JSON から答えと使用量を読む。形が違えば CommandFailed。"""
+    try:
+        d = json.loads(out)
+    except ValueError:
+        raise CommandFailed("claude の出力が JSON でない") from None
+    if not isinstance(d, dict) or not isinstance(d.get("result"), str):
+        raise CommandFailed("claude の出力に result が無い")
+    if d.get("is_error"):
+        raise CommandFailed(f"claude がエラーを返した（{d.get('subtype', '?')}）")
+    u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
+    num = lambda k: u.get(k) if isinstance(u.get(k), int) else None
+    pin = None
+    if num("input_tokens") is not None:
+        pin = sum(v for v in (num("input_tokens"), num("cache_read_input_tokens"), num("cache_creation_input_tokens"))
+                  if v is not None)
+    mu = d.get("modelUsage") if isinstance(d.get("modelUsage"), dict) else {}
+    m = next(iter(mu), "") or model
+    return Reply(d["result"].strip(), m, pin, num("output_tokens"),
+                 usage_note="Claude Code の報告（入力はキャッシュの分も足した）",
+                 meta={"終わり方": d.get("stop_reason") or "?", "実行環境の版": "Claude Code"})
 
 
 def compose_prepend(system: str, user: str) -> str:
@@ -442,12 +477,12 @@ class OllamaAdapter:
                      pin, pout, usage_note=note, meta=meta)
 
 
-def make_adapter(target: dict):
+def make_adapter(target: dict, policy: dict | None = None):
     kind = target.get("adapter")
     if kind == "mock":
         return MockAdapter(target)
     if kind == "command":
-        return CommandAdapter(target)
+        return CommandAdapter(target, policy=policy)
     if kind == "ollama":
         return OllamaAdapter(target)
     raise NotApproved(f"口が無い（adapter: {kind}）")
