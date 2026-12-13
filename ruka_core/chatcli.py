@@ -17,6 +17,8 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--role", choices=ROLES, default="work")
     n.add_argument("--target", default="mock")
     n.add_argument("--tier", default="T2")
+    n.add_argument("--project", help="プロジェクトの相談にする（例 ruka-core）。資料のパックを毎回 system に足す")
+    n.add_argument("--hub", help="--project の資料のハブ（既定は Ruka Core の Vault のフォルダ）")
     s = sub.add_parser("say", help="1 発言を送る")
     s.add_argument("session_id")
     s.add_argument("text")
@@ -47,7 +49,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if a.cmd == "new":
-            info = chat.new_session(a.session_id, a.role, a.target, a.tier)
+            info = chat.new_session(a.session_id, a.role, a.target, a.tier, project=a.project,
+                                    hub=Path(a.hub) if a.hub else None)
             print(f"会話 {a.session_id} を作った（送り先 {info['target']}）")
         elif a.cmd == "say":
             r = chat.say(a.session_id, a.text, a.target, a.send, a.allow_drop)
