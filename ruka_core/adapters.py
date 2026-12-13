@@ -173,7 +173,9 @@ class CommandAdapter:
         self.last_workdir = str(workdir)                              # A2 の例外の判定のため（その回の実際の道）
         try:
             env = build_env(self.target, workdir)
-            argv = [resolve_command(self.argv[0], env)] + self.argv[1:]
+            argv = [resolve_command(self.argv[0], env)] + [os.path.expanduser(x) if x.startswith("~/") else x
+                                                           for x in self.argv[1:]]
+            self.last_request_id = None
             if any("{request_id}" in x for x in argv):   # 呼ぶたびに新しい依頼 ID（ai-ask は使い済みの ID を止める）
                 rid = f"{self.target.get('request_id_prefix', 'req')}-{uuid.uuid4().hex[:8]}"
                 argv = [x.replace("{request_id}", rid) for x in argv]
@@ -183,6 +185,10 @@ class CommandAdapter:
                 cwd = Path(os.path.expanduser(self.target["cwd"]))
             if self.system_mode == "none":             # 人格を渡さない（今のるかそのもの）
                 stdin = user
+            elif self.system_mode == "json":           # 決まった道具（eval-codex）へ：JSON 1 つで渡す
+                rid = getattr(self, "last_request_id", None) or f"req-{uuid.uuid4().hex[:8]}"
+                self.last_request_id = rid
+                stdin = json.dumps({"request_id": rid, "system": system, "user": user}, ensure_ascii=False)
             elif self.system_mode == "system":
                 sysfile = workdir / "system.md"
                 fd = os.open(sysfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -211,6 +217,8 @@ class CommandAdapter:
             raise CommandFailed(f"{os.path.basename(argv[0])} が終了コード {r.returncode}", (r.stderr or r.stdout))
         if self.target.get("output") == "claude-json":
             return parse_claude_json(r.stdout, self.model)
+        if self.target.get("output") == "eval-codex-json":
+            return parse_eval_codex_json(r.stdout, self.model, getattr(self, "last_request_id", ""))
         reply = Reply(r.stdout.strip(), self.model)
         if getattr(self, "last_request_id", None):
             reply.meta["依頼ID"] = self.last_request_id
@@ -246,6 +254,23 @@ def parse_claude_json(out: str, model: str = "") -> Reply:
     return Reply(d["result"].strip(), m, pin, num("output_tokens"),
                  usage_note="Claude Code の報告（入力はキャッシュの分も足した）",
                  meta={"終わり方": d.get("stop_reason") or "?", "実行環境の版": "Claude Code"})
+
+
+def parse_eval_codex_json(out: str, model: str = "", rid: str = "") -> Reply:
+    """eval-codex の JSON 1 つを読む。ok でなければ CommandFailed（中身の文は返さない）。"""
+    try:
+        d = json.loads(out.strip().splitlines()[-1]) if out.strip() else None
+    except ValueError:
+        d = None
+    if not isinstance(d, dict):
+        raise CommandFailed("eval-codex の出力が JSON でない")
+    if not d.get("ok") or not isinstance(d.get("text"), str):
+        raise CommandFailed(f"eval-codex が失敗した（{str(d.get('error', '?'))[:80]}）")
+    if rid and d.get("request_id") != rid:
+        raise CommandFailed("eval-codex の依頼 ID が合わない")
+    tok = d.get("tokens") if isinstance(d.get("tokens"), int) else None
+    return Reply(d["text"].strip(), d.get("model") or model, total_tokens=tok,
+                 usage_note="eval-codex の報告", meta={"依頼ID": rid})
 
 
 def compose_prepend(system: str, user: str) -> str:

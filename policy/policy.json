@@ -96,6 +96,19 @@
       "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
       "承認待ち": "実モデルへの送信と課金（数十円）の承認。月の上限は ai-ask の決まりがそのまま効く"
     },
+    "gpt-user": {
+      "label": "G1：GPT（評価専用ユーザー ruka-eval の Codex、ローカル限定の SSH 経由・Runtime 評価）",
+      "adapter": "command",
+      "argv": ["ssh", "-i", "~/.ssh/ruka-eval-codex", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+               "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+               "-o", "ForwardX11=no", "-o", "RequestTTY=no", "-T", "ruka-eval@127.0.0.1"],
+      "system_mode": "json", "output": "eval-codex-json",
+      "route": "cli", "harness": "ssh+eval-codex+codex", "vendor": "openai", "model": "gpt-6.2-sol",
+      "tier": "T2", "inner_prompt": true, "cost_basis": "定額",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "承認待ち": "段 4（鍵・sshd の追加の設定・eval-codex の配置）の承認と実施、カナリア（別の承認）が先。外側の OS の囲いはかけない（Codex の囲いと入れ子になるため）"
+    },
     "claude-api": {
       "label": "声のるかの今の形（API・従量）",
       "adapter": "unimplemented",
