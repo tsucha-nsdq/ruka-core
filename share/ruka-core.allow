@@ -1,0 +1,29 @@
+# Ruka Core の資料のうち、外の AI に読ませてよいもの（許可リスト）
+# 変えるのは、つーちゃの承認のあと。決めた理由は Vault の docs/10_spec/AI間資料共有設計.md の 8 節
+Ruka Core.md
+docs/00_overview/Ruka Core 設計書.md
+docs/20_research/現状分析.md
+docs/20_research/人格と記憶の棚卸し.md
+docs/20_research/統合の考え方と懸念.md
+docs/20_research/Claude Codeのアカウント情報.md
+docs/10_spec/アーキテクチャ改訂案.md
+docs/10_spec/MVP設計案.md
+docs/10_spec/Phase 1実装計画.md
+docs/10_spec/共通人格の下書き（写し）.md
+docs/10_spec/AI間資料共有設計.md
+docs/10_spec/Ruka Council設計案.md
+docs/10_spec/クラウドモデル比較試験計画.md
+docs/10_spec/クラウドモデル隔離の検証計画.md
+docs/10_spec/GPT隔離方式の比較.md
+docs/10_spec/ai-ask変更案.md
+docs/40_build/外部コードレビュー_Phase1_2026-12-13.md
+docs/40_build/コードレビュー対応_2026-12-13.md
+docs/40_build/ruka-chatとruka-councilのモック実装_2026-12-13.md
+docs/50_test/人格評価テスト案.md
+docs/50_test/テスト結果_2026-12-12.md
+docs/50_test/ローカル実モデル試験結果.md
+docs/50_test/D2再試験と修正_2026-12-13.md
+docs/50_test/D2最終追加試験と生成異常の検出_2026-12-13.md
+docs/50_test/比較試験_送信内容の下見.md
+docs/50_test/カナリア試験_送信内容と実行計画.md
+docs/50_test/カナリア試験結果_2026-12-13.md
