@@ -251,7 +251,7 @@ def cmd_run(a, root: Path) -> int:
         check_group(policy, names, a.cases, a.memory)
         for n in names:
             t = policy["targets"][n]
-            adapters.check_send(n, t, a.send)
+            adapters.check_send(n, t, a.send, policy)
             for role in sorted({c.role for c in picked}):
                 key = (role, t["tier"])
                 if key not in ctxs:

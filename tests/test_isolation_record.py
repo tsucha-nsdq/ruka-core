@@ -1,0 +1,97 @@
+"""隔離の確認の記録と、変わったら確かめ直し（承認の 5）。Claude の口の設定（2026-12-13 の公式の調べ）。"""
+import json
+import subprocess
+from unittest import mock
+
+from ruka_core import adapters, isolation
+from tests.helpers import ROOT, NoOutsideTestCase
+
+
+def verified(policy, name):
+    t = json.loads(json.dumps(policy["targets"][name]))
+    t.update(enabled=True, verified=True, isolation_verified=True)
+    t["isolation_record"] = {"囲いの設定の sha256": isolation.profile_sha256(policy, t),
+                             "口の設定の sha256": isolation.adapter_sha256(t)}
+    return t
+
+
+class DriftTest(NoOutsideTestCase):
+    def setUp(self):
+        super().setUp()
+        self.pol = json.loads((ROOT / "policy" / "policy.json").read_text(encoding="utf-8"))
+
+    def test_matching_record_passes(self):
+        t = verified(self.pol, "claude-cli")
+        adapters.check_send("claude-cli", t, True, self.pol)
+
+    def test_missing_record_is_refused(self):
+        t = verified(self.pol, "claude-cli")
+        t.pop("isolation_record")
+        with self.assertRaises(adapters.NotApproved) as cm:
+            adapters.check_send("claude-cli", t, True, self.pol)
+        self.assertIn("記録", str(cm.exception))
+
+    def test_changed_sandbox_list_is_refused(self):
+        t = verified(self.pol, "claude-cli")
+        pol2 = json.loads(json.dumps(self.pol))
+        pol2["sandbox_deny_common"] = pol2["sandbox_deny_common"][:-1]          # 拒む道を 1 つ減らした
+        with self.assertRaises(adapters.NotApproved) as cm:
+            adapters.check_send("claude-cli", t, True, pol2)
+        self.assertIn("囲い", str(cm.exception))
+
+    def test_changed_argv_is_refused(self):
+        t = verified(self.pol, "claude-cli")
+        t["argv"] = [a for a in t["argv"] if a != "--strict-mcp-config"]        # 設定を 1 つ外した
+        with self.assertRaises(adapters.NotApproved) as cm:
+            adapters.check_send("claude-cli", t, True, self.pol)
+        self.assertIn("口の設定", str(cm.exception))
+
+    def test_cli_version_drift(self):
+        t = {"isolation_record": {"CLI の版": "2.1.326 (Claude Code)"}}
+        self.assertIsNone(isolation.cli_version_drift(t, "2.1.326 (Claude Code)"))
+        self.assertIn("版", isolation.cli_version_drift(t, "2.1.340 (Claude Code)"))
+
+    def test_record_fields(self):
+        t = self.pol["targets"]["claude-cli"]
+        with mock.patch("subprocess.run", side_effect=[subprocess.CompletedProcess([], 0, "2.1.326 (Claude Code)\n", ""),
+                                                       subprocess.CompletedProcess([], 0, "abc123\n", "")]):
+            rec = isolation.record(self.pol, t, ROOT, "canary-1", "/usr/bin/claude")
+        self.assertEqual(set(rec), {"CLI の版", "囲いの設定の sha256", "口の設定の sha256", "口のコミット",
+                                    "カナリアの run_id", "確かめた日時"})
+        self.assertEqual((rec["CLI の版"], rec["口のコミット"], rec["カナリアの run_id"]),
+                         ("2.1.326 (Claude Code)", "abc123", "canary-1"))
+        self.assertEqual(len(rec["囲いの設定の sha256"]), 64)
+
+
+class ClaudeTargetConfigTest(NoOutsideTestCase):
+    """公式の資料（2026-12-13）で確かめた切り方が、C1 の口に入っているか。"""
+
+    def setUp(self):
+        super().setUp()
+        self.t = json.loads((ROOT / "policy" / "policy.json").read_text(encoding="utf-8"))["targets"]["claude-cli"]
+
+    def test_hooks_connectors_memory_skills_mcp_tools_are_cut(self):
+        argv = self.t["argv"]
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        self.assertIs(settings["disableAllHooks"], True)
+        self.assertIs(settings["disableClaudeAiConnectors"], True)
+        self.assertIs(settings["autoMemoryEnabled"], False)
+        self.assertIs(settings["syncClaudeAiSkills"], False)
+        for flag in ("--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"):
+            self.assertIn(flag, argv)
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        dis = argv[argv.index("--disallowedTools") + 1: argv.index("--disallowedTools") + 3]
+        self.assertEqual(dis, ["Skill", "mcp__*"])
+        env = self.t["env_set"]
+        self.assertEqual((env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"], env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"],
+                          env["ENABLE_CLAUDEAI_MCP_SERVERS"]), ("1", "1", "false"))
+        self.assertFalse(self.t["enabled"])
+        self.assertFalse(self.t["isolation_verified"])
+
+    def test_env_set_is_passed_but_secrets_are_refused(self):
+        from pathlib import Path
+        env = adapters.build_env({"env_set": {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}}, Path("/tmp"))
+        self.assertEqual(env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"], "1")
+        for bad in ({"ANTHROPIC_API_KEY": "x"}, {"X": "sk-" + "Ab1" * 10}, {"Y": 1}):
+            with self.assertRaises(adapters.NotApproved):
+                adapters.build_env({"env_set": bad}, Path("/tmp"))

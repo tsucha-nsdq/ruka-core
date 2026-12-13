@@ -18,12 +18,19 @@ class GateTest(NoOutsideTestCase):
         cases = [({}, True, "enabled"), ({"enabled": True}, True, "verified"),
                  ({"enabled": True, "verified": True}, True, "isolation_verified"),
                  ({"enabled": True, "verified": True, "isolation_verified": "yes"}, True, "isolation_verified"),
-                 ({"enabled": True, "verified": True, "isolation_verified": True}, False, "--send")]
+                 ({"enabled": True, "verified": True, "isolation_verified": True}, True, "記録"),
+                 ({"enabled": True, "verified": True, "isolation_verified": True,
+                   "isolation_record": {"囲いの設定の sha256": None,
+                                        "口の設定の sha256": __import__("ruka_core.isolation", fromlist=["x"]).adapter_sha256(REAL)}},
+                  False, "--send")]
         for extra, send, word in cases:
             with self.assertRaises(adapters.NotApproved) as cm:
                 adapters.check_send("gpt-cli", dict(REAL, **extra), send)
             self.assertIn(word, str(cm.exception))
-        adapters.check_send("gpt-cli", dict(REAL, enabled=True, verified=True, isolation_verified=True), send=True)
+        from ruka_core import isolation
+        ok = dict(REAL, enabled=True, verified=True, isolation_verified=True)
+        ok["isolation_record"] = {"囲いの設定の sha256": None, "口の設定の sha256": isolation.adapter_sha256(ok)}
+        adapters.check_send("gpt-cli", ok, send=True)
 
     def test_ollama_needs_no_isolation_flag_but_needs_the_rest(self):
         t = {"adapter": "ollama", "route": "local", "enabled": True, "verified": True}

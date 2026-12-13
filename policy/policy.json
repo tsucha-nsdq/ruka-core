@@ -54,15 +54,18 @@
     "claude-cli": {
       "label": "C1：Claude（共通人格・Claude Code を絞る・Runtime 評価）",
       "adapter": "command",
-      "argv": ["claude", "-p", "--system-prompt-file", "{system_file}", "--tools", "", "--strict-mcp-config",
-               "--disable-slash-commands", "--no-session-persistence", "--output-format", "json"],
+      "argv": ["claude", "-p", "--setting-sources", "",
+               "--settings", "{\"disableAllHooks\":true,\"disableClaudeAiConnectors\":true,\"autoMemoryEnabled\":false,\"syncClaudeAiSkills\":false,\"syncClaudeAiPlugins\":false}",
+               "--strict-mcp-config", "--disable-slash-commands", "--disallowedTools", "Skill", "mcp__*",
+               "--tools", "", "--no-session-persistence", "--system-prompt-file", "{system_file}", "--output-format", "json"],
+      "env_set": {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"},
       "output": "claude-json", "sandbox": {"deny_extra": ["~/.codex"]},
       "route": "cli", "harness": "claude-code", "vendor": "anthropic", "model": "(CLI の既定)",
       "tier": "T2", "system_mode": "system", "inner_prompt": true, "cost_basis": "定額",
       "class": {"work": "primary", "voice": "experimental"},
       "class_basis": "今の実態の追認（評価の前）",
       "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
-      "承認待ち": "カナリア（別の承認）と isolation_verified の承認が先。--setting-sources・hook・ユーザーの CLAUDE.md が切れるかは未確認。格 T2 は仮（学習の設定の確認まで）"
+      "承認待ち": "Claude の学習の設定の確認・カナリア（別の承認）・isolation_verified の承認が先。--setting-sources \"\" が CLI で受け付けられるかは未確認（公式は SDK で空を書いている）。切り方は公式の資料（hooks・settings・env-vars・mcp・skills、2026-12-13）"
     },
     "claude-ruka-now": {
       "label": "B0：今のるか（基準点・Claude Code そのまま、道具だけ切る）",
