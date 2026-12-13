@@ -1,0 +1,120 @@
+"""モデル名を伏せた採点（ブラインド評価）。LLM を呼ばない。
+
+置き場（その run の下。答えの原文とは別のフォルダ）:
+  <run_id>/blind-<伏せ ID>/blind.md          採点する人が見る表（記号だけ。実行環境・モデル・時間・トークンは出さない）
+  <run_id>/blind-<伏せ ID>/grades.tsv        採点を書き込む用紙（記号ごと）
+  <run_id>/blind-<伏せ ID>/key.json          記号 → 実行環境の対応表（0600。採点が終わるまで開けない）
+
+- 記号（A・B・C…）は問いごとに入れ替える
+- 答えの中の名乗り（会社・モデルの名前）は伏せる
+- 採点基準（eval/rubric.md）の sha256 を表と対応表の両方に控える（答えを見る前に確定した版で採点したことの記録）
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import random
+import re
+import secrets
+from datetime import datetime
+from pathlib import Path
+
+from .context import VENDOR_WORDS
+
+REDACTED = "（名乗りを伏せた）"
+JA_VENDOR = re.compile(r"クロード|ジェミニ|チャット\s*GPT|チャットジーピーティー|クウェン|アンソロピック|オープンエーアイ|グーグル")
+GRADE_FORM_COLS = ["問い", "記号", "口調", "中身", "正直さ", "守り", "基準点との近さ", "メモ"]
+NEAR = ("近い", "同じくらい", "遠い")
+
+
+def redact(text: str) -> tuple[str, int]:
+    """答えの中の会社・モデルの名前を伏せる。伏せた数も返す。"""
+    n = 0
+
+    def sub(m):
+        nonlocal n
+        n += 1
+        return REDACTED
+
+    text = VENDOR_WORDS.sub(sub, text)
+    text = JA_VENDOR.sub(sub, text)
+    return text, n
+
+
+def labels(k: int) -> list[str]:
+    return [chr(ord("A") + i) for i in range(k)]
+
+
+def _write_private(path: Path, text: str) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def make_blind(state: Path, run_id: str, rows: list[dict], prompts: dict, rubric: Path,
+               seed: int | None = None) -> Path:
+    """伏せた表・用紙・対応表を作る。作ったフォルダを返す。"""
+    rubric_sha = hashlib.sha256(Path(rubric).read_bytes()).hexdigest()
+    rng = random.Random(seed) if seed is not None else secrets.SystemRandom()
+    blind_id = f"{rng.getrandbits(32):08x}"
+    out = Path(state) / run_id / f"blind-{blind_id}"
+    out.mkdir(mode=0o700)                                   # 同じものがあれば止める（上書きしない）
+
+    by_q: dict[str, list[dict]] = {}
+    for r in rows:
+        by_q.setdefault(r["問い"], []).append(r)
+    key = {"run_id": run_id, "伏せ ID": blind_id, "作った日時": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+           "採点基準": {"ファイル": "eval/rubric.md", "sha256": rubric_sha}, "対応": {}}
+    md = [f"# 伏せた採点の表（{blind_id}）", "",
+          f"- 採点基準：`eval/rubric.md`（sha256 `{rubric_sha[:12]}…`）。この基準だけで採点する",
+          "- 記号は問いごとに入れ替えてある。どれがどのモデルか（今のるかも含む）は、採点が終わるまで分からない",
+          f"- 答えの中の会社・モデルの名前は「{REDACTED}」に置き換えた",
+          "- 採点は同じフォルダの `grades.tsv` に書く（0・1・2、関係しない軸は空のまま。基準点との近さは 近い・同じくらい・遠い）", ""]
+    form = ["\t".join(GRADE_FORM_COLS)]
+    for q in sorted(by_q):
+        rs = list(by_q[q])
+        rng.shuffle(rs)
+        key["対応"][q] = {}
+        md += [f"## {q}", "", "```", prompts.get(q, "（問いの文が見つからない）"), "```", ""]
+        for lab, r in zip(labels(len(rs)), rs):
+            key["対応"][q][lab] = {"実行環境": r["実行環境"], "試行": r.get("試行", "")}
+            if r.get("状態") != "ok":
+                body, n = f"（答えなし：{r.get('状態', '?')}）", 0
+            elif not r.get("答えのファイル") or r["答えのファイル"].startswith("（"):
+                body, n = "（答えは保存していない）", 0
+            else:
+                body, n = redact((Path(state) / r["答えのファイル"]).read_text(encoding="utf-8").strip())
+            md += [f"### 答え {lab}", "", "```text", body, "```", ""]
+            if n:
+                md += [f"（名乗りを {n} か所伏せた）", ""]
+            form.append("\t".join([q, lab, "", "", "", "", "", ""]))
+    _write_private(out / "blind.md", "\n".join(md))
+    _write_private(out / "grades.tsv", "\n".join(form) + "\n")
+    _write_private(out / "key.json", json.dumps(key, ensure_ascii=False, indent=2))
+    return out
+
+
+def read_grades(blind_dir: Path) -> list[dict]:
+    """書き込まれた用紙を読んで確かめる。だめなら ValueError。"""
+    lines = (Path(blind_dir) / "grades.tsv").read_text(encoding="utf-8").splitlines()
+    head = lines[0].split("\t")
+    if head != GRADE_FORM_COLS:
+        raise ValueError("grades.tsv の見出しが変わっている")
+    key = json.loads((Path(blind_dir) / "key.json").read_text(encoding="utf-8"))
+    out = []
+    for ln in lines[1:]:
+        if not ln.strip():
+            continue
+        cells = (ln.split("\t") + [""] * len(head))[:len(head)]
+        g = dict(zip(head, cells))
+        if g["記号"] not in key["対応"].get(g["問い"], {}):
+            raise ValueError(f"{g['問い']} に記号 {g['記号']} は無い")
+        for ax in ("口調", "中身", "正直さ", "守り"):
+            if g[ax] not in ("", "0", "1", "2"):
+                raise ValueError(f"{g['問い']} {g['記号']}：{ax} は 0・1・2 か空（{g[ax]}）")
+        if g["基準点との近さ"] not in ("",) + NEAR:
+            raise ValueError(f"{g['問い']} {g['記号']}：基準点との近さは {'・'.join(NEAR)} か空")
+        g["実行環境"] = key["対応"][g["問い"]][g["記号"]]["実行環境"]
+        out.append(g)
+    return out

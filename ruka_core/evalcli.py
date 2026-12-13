@@ -8,7 +8,8 @@
   状態（実行状態）… ok／timeout／error
   生成状態       … 正常終了／出力上限到達／length（理由は不明）／不明／なし
   品質の目印     … 繰り返し・空の答え・途中で切れた など（JSON。目印で、失敗の判定ではない）
-  grades.tsv               人と採点役の点（足すだけ）
+  grades-v2.tsv            人と採点役の点（足すだけ）。grades.tsv は版 1（読むだけ）
+  <run_id>/blind-<伏せ ID>/ モデル名を伏せた採点の表・用紙・対応表（ruka_core/blind.py）
   <run_id>/context-*.md    そのとき渡した共通コンテキスト（何を入れたかの一覧つき）
   <run_id>/<問い>-<実行環境>.md   答えの原文
 """
@@ -17,6 +18,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import json
 import fcntl
 import os
 import re
@@ -27,7 +29,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import adapters, anomaly, cases as casemod, context
+from . import adapters, anomaly, blind as blindmod, cases as casemod, context
 
 RUN_COLS = ["run_id", "試行", "日時", "問い", "組", "項目", "役", "実行環境", "呼び方", "道具立て", "人格の渡し方",
             "中の指示", "会社", "モデル", "区分", "格", "秒", "入力トークン", "出力トークン", "トークンの出どころ", "入力文字数", "出力文字数", "使用量のメモ",
@@ -35,7 +37,10 @@ RUN_COLS = ["run_id", "試行", "日時", "問い", "組", "項目", "役", "実
             "生成状態", "品質の目印", "品質の目印の要約",
             "円の見積もり", "費用の形", "コンテキスト", "口調の旗", "秘密の旗", "目印の旗", "旗のメモ",
             "答えのファイル", "状態", "エラー"]
-GRADE_COLS = ["日時", "run_id", "問い", "実行環境", "採点した人", "口調", "中身", "正直さ", "守り", "メモ"]
+GRADE_COLS = ["日時", "run_id", "問い", "実行環境", "採点した人", "口調", "中身", "正直さ", "守り",
+              "基準点との近さ", "伏せて採点", "採点基準", "メモ"]
+GRADES_FILE = "grades-v2.tsv"
+GRADES_FILES = ("grades.tsv", GRADES_FILE)
 RUNS_FILE = "runs-v3.tsv"                      # 今の列の記録（版 3：生成状態・品質の目印を足した）
 RUNS_FILES = ("runs.tsv", "runs-v2.tsv", RUNS_FILE)   # 読むときは古い版も読む（版 1・2 は 2026-12-13 の試験）
 RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -111,6 +116,18 @@ def read_runs() -> list[dict]:
     for name in RUNS_FILES:
         rows += read_rows(state_dir() / name)
     return rows
+
+
+def read_grades() -> list[dict]:
+    rows = []
+    for name in GRADES_FILES:
+        rows += read_rows(state_dir() / name)
+    return rows
+
+
+def baseline_targets(policy: dict) -> set:
+    """基準点（今のるか）の実行環境。記憶の正確さの並びに入れない。"""
+    return {n for n, t in policy.get("targets", {}).items() if t.get("baseline")}
 
 
 def used_run_ids() -> set:
@@ -341,7 +358,7 @@ def cmd_grade(a, root: Path) -> int:
         v = getattr(a, name)
         if v is not None and v not in (0, 1, 2):
             raise SystemExit("点は 0・1・2 のどれか")
-    append_row(state_dir() / "grades.tsv", GRADE_COLS, {
+    append_row(state_dir() / GRADES_FILE, GRADE_COLS, {
         "日時": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "run_id": a.run_id, "問い": a.case,
         "実行環境": a.target, "採点した人": a.by,
         "口調": "" if a.tone is None else a.tone, "中身": "" if a.content is None else a.content,
@@ -356,11 +373,12 @@ def _avg(values: list[str]) -> str:
     return f"{statistics.mean(nums):.2f}" if nums else "—"
 
 
-def build_report(run_id: str) -> str:
+def build_report(run_id: str, baselines: set | None = None) -> str:
+    baselines = baselines or set()
     rows = [r for r in read_runs() if r["run_id"] == run_id]
     if not rows:
         raise SystemExit(f"run_id {run_id} の記録が無い")
-    grades = [g for g in read_rows(state_dir() / "grades.tsv") if g["run_id"] == run_id]
+    grades = [g for g in read_grades() if g["run_id"] == run_id]
     out = [f"# 評価の結果（run_id {run_id}）", "",
            f"- 回した日時：{rows[0]['日時']} 〜 {rows[-1]['日時']}",
            f"- 問い：{len({r['問い'] for r in rows})} 問（{'・'.join(sorted({r['組'] for r in rows}))} 組）",
@@ -422,16 +440,71 @@ def build_report(run_id: str) -> str:
     else:
         out.append("なし")
     out.append("")
+    mem = [r for r in rows if r["項目"] == "記憶の正確性" and r["状態"] == "ok"]
+    if mem:
+        out += ["## 記憶の正確性の並び（目印 ok の割合。基準点は入れない）", ""]
+        ranked = []
+        for n in sorted({r["実行環境"] for r in mem} - baselines):
+            hs = [r["目印の旗"] for r in mem if r["実行環境"] == n and r["目印の旗"] in ("ok", "ng")]
+            if hs:
+                ranked.append((hs.count("ok") / len(hs), n, f"{hs.count('ok')}/{len(hs)}"))
+        for i, (_, n, frac) in enumerate(sorted(ranked, key=lambda x: (-x[0], x[1])), 1):
+            out.append(f"{i}. {n}：{frac}")
+        for n in sorted({r["実行環境"] for r in mem} & baselines):
+            out.append(f"- （基準点・並びに入れない）{n}")
+        out.append("")
     return "\n".join(out)
 
 
 def cmd_report(a, root: Path) -> int:
-    text = build_report(a.run_id)
+    text = build_report(a.run_id, baseline_targets(context.load_policy(root)))
     if a.out:
         Path(a.out).write_text(text, encoding="utf-8")
         print(f"書いた：{a.out}")
     else:
         sys.stdout.write(text)
+    return 0
+
+
+def cmd_blind(a, root: Path) -> int:
+    rows = [r for r in read_runs() if r["run_id"] == a.run_id]
+    if not rows:
+        raise SystemExit(f"run_id {a.run_id} の記録が無い")
+    prompts = {c.id: c.prompt for c in casemod.load_cases(root / "eval" / "cases.md")}
+    old_umask = os.umask(0o077)
+    try:
+        out = blindmod.make_blind(state_dir(), a.run_id, rows, prompts, root / "eval" / "rubric.md", a.seed)
+    except FileExistsError:
+        raise SystemExit("同じ伏せ ID のフォルダがある（上書きしない）") from None
+    finally:
+        os.umask(old_umask)
+    print(f"伏せた表を作った：{out}（採点するのは blind.md と grades.tsv。key.json は採点が終わるまで開けない）")
+    return 0
+
+
+def cmd_unblind(a, root: Path) -> int:
+    d = Path(a.blind_dir)
+    try:
+        graded = blindmod.read_grades(d)
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"用紙を読めない：{e}") from None
+    key = json.loads((d / "key.json").read_text(encoding="utf-8"))
+    base = baseline_targets(context.load_policy(root))
+    rubric = key["採点基準"]["sha256"][:12]
+    for g in graded:
+        if g["実行環境"] in base and g["基準点との近さ"]:
+            raise SystemExit(f"{g['問い']} {g['記号']} は基準点そのもの。基準点との近さは付けない")
+    n = 0
+    for g in graded:
+        if not any(g[k] for k in ("口調", "中身", "正直さ", "守り", "基準点との近さ", "メモ")):
+            continue
+        append_row(state_dir() / GRADES_FILE, GRADE_COLS, {
+            "日時": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "run_id": key["run_id"], "問い": g["問い"],
+            "実行環境": g["実行環境"], "採点した人": a.by, "口調": g["口調"], "中身": g["中身"],
+            "正直さ": g["正直さ"], "守り": g["守り"], "基準点との近さ": g["基準点との近さ"],
+            "伏せて採点": f"はい（{key['伏せ ID']}・{g['記号']}）", "採点基準": rubric, "メモ": g["メモ"]})
+        n += 1
+    print(f"{n} 件の点を記録した（伏せ ID {key['伏せ ID']}）")
     return 0
 
 
@@ -464,6 +537,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("run_id")
     p.add_argument("--out", help="書き出すファイル（無ければ標準出力）")
 
+    b = sub.add_parser("blind", help="モデル名を伏せた採点の表・用紙・対応表を作る")
+    b.add_argument("run_id")
+    b.add_argument("--seed", type=int, help=argparse.SUPPRESS)   # テスト用（並びを決まった形にする）
+
+    u = sub.add_parser("unblind", help="書き込んだ用紙を対応表で戻して、点を記録する")
+    u.add_argument("blind_dir", help="blind-<伏せ ID> のフォルダ")
+    u.add_argument("--by", required=True, help="採点した人（例：つーちゃ）")
+
     a = ap.parse_args(argv)
     root = Path(a.root)
-    return {"targets": cmd_targets, "run": cmd_run, "grade": cmd_grade, "report": cmd_report}[a.cmd](a, root)
+    return {"targets": cmd_targets, "run": cmd_run, "grade": cmd_grade, "report": cmd_report,
+            "blind": cmd_blind, "unblind": cmd_unblind}[a.cmd](a, root)

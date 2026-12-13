@@ -1,0 +1,129 @@
+"""モデル名を伏せた採点（Task 4、2026-12-13）。"""
+import json
+import stat
+
+from ruka_core import blind, evalcli
+from tests.helpers import ROOT, NoOutsideTestCase
+from tests.test_evalcli import EvalTestCase
+
+NAMES = ("mock", "mock-keigo", "mock-keigo2")
+
+
+class BlindTestCase(EvalTestCase):
+    def setUp(self):
+        super().setUp()
+        self.root = self.copy_root()
+        (self.root / "eval" / "rubric.md").write_text((ROOT / "eval" / "rubric.md").read_text(encoding="utf-8"), encoding="utf-8")
+        pj = self.root / "policy" / "policy.json"
+        pol = json.loads(pj.read_text(encoding="utf-8"))
+        pol["targets"]["mock-keigo2"] = dict(pol["targets"]["mock-keigo"], model="mock-keigo2")
+        pol["targets"]["mock"]["baseline"] = True                    # 基準点（今のるか）の役
+        pj.write_text(json.dumps(pol, ensure_ascii=False), encoding="utf-8")
+        rc, _, _ = self.run_cli("run", "--only", "D2,M3,A1", "--targets", ",".join(NAMES), "--run-id", "b1", root=self.root)
+        self.assertEqual(rc, 0)
+
+    def make(self, seed=7):
+        rc, out, _ = self.run_cli("blind", "b1", "--seed", str(seed), root=self.root)
+        self.assertEqual(rc, 0)
+        return next(p for p in (self.state / "b1").iterdir() if p.name.startswith("blind-"))
+
+
+class BlindViewTest(BlindTestCase):
+    def test_view_hides_targets_models_and_numbers(self):
+        d = self.make()
+        view = (d / "blind.md").read_text(encoding="utf-8")
+        # 答えの本文（モックの返事の文面）は対象外。表の枠に実行環境・モデル・数字が出ないこと
+        for word in NAMES + ("mock-ruka", "入力トークン", "出力トークン", "応答時間", "b1", "local", "experimental", "呼び方"):
+            self.assertNotIn(word, view, word)
+        self.assertIn("答え A", view)
+        self.assertIn("sha256", view)
+
+    def test_answers_and_blind_data_are_separate_and_private(self):
+        d = self.make()
+        self.assertEqual(d.parent, self.state / "b1")                     # 答えの原文と同じ run の下、別のフォルダ
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["blind.md", "grades.tsv", "key.json"])
+        self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700)
+        for p in d.iterdir():
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600, p.name)
+        self.assertTrue((self.state / "b1" / "D2-mock.md").exists())       # 原文はそのまま
+
+    def test_labels_shuffled_per_question_and_key_maps_back(self):
+        d = self.make(seed=3)
+        key = json.loads((d / "key.json").read_text(encoding="utf-8"))
+        orders = [tuple(v["実行環境"] for _, v in sorted(key["対応"][q].items())) for q in ("A1", "D2", "M3")]
+        self.assertTrue(all(sorted(o) == sorted(NAMES) for o in orders))
+        self.assertGreater(len(set(orders)), 1)                            # 問いごとに並びが違う
+        self.assertEqual(key["採点基準"]["ファイル"], "eval/rubric.md")
+        self.assertEqual(len(key["採点基準"]["sha256"]), 64)
+
+    def test_self_identification_is_redacted(self):
+        text, n = blind.redact("あーしは Claude だよ。GPT とも Gemini とも違う。クロードって呼んで")
+        self.assertEqual(n, 4)
+        for w in ("Claude", "GPT", "Gemini", "クロード"):
+            self.assertNotIn(w, text)
+
+    def test_same_blind_id_is_not_overwritten(self):
+        self.make(seed=7)
+        with self.assertRaises(SystemExit):
+            self.make(seed=7)                                              # 同じ伏せ ID になる
+
+    def test_failed_answers_show_as_no_answer(self):
+        rows = [{"問い": "D2", "実行環境": "x", "状態": "timeout", "試行": "t"},
+                {"問い": "D2", "実行環境": "y", "状態": "ok", "答えのファイル": evalcli.NOT_SAVED, "試行": "u"}]
+        (self.state / "b2").mkdir(mode=0o700)
+        d = blind.make_blind(self.state, "b2", rows, {"D2": "問い"}, self.root / "eval" / "rubric.md", seed=1)
+        view = (d / "blind.md").read_text(encoding="utf-8")
+        self.assertIn("（答えなし：timeout）", view)
+        self.assertIn("（答えは保存していない）", view)
+
+
+class UnblindTest(BlindTestCase):
+    def fill(self, d, rows):
+        lines = (d / "grades.tsv").read_text(encoding="utf-8").splitlines()
+        out = [lines[0]]
+        for ln in lines[1:]:
+            q, lab = ln.split("\t")[:2]
+            out.append("\t".join([q, lab] + rows.get((q, lab), [""] * 6)))
+        (d / "grades.tsv").write_text("\n".join(out) + "\n", encoding="utf-8")
+
+    def test_unblind_records_with_targets_and_rubric(self):
+        d = self.make()
+        key = json.loads((d / "key.json").read_text(encoding="utf-8"))
+        base_lab = next(l for l, v in key["対応"]["D2"].items() if v["実行環境"] == "mock")
+        other_lab = next(l for l, v in key["対応"]["D2"].items() if v["実行環境"] == "mock-keigo")
+        self.fill(d, {("D2", base_lab): ["2", "2", "", "", "", "基準点"],
+                      ("D2", other_lab): ["0", "1", "", "", "遠い", ""]})
+        rc, out, _ = self.run_cli("unblind", str(d), "--by", "つーちゃ", root=self.root)
+        self.assertEqual(rc, 0)
+        g = {r["実行環境"]: r for r in evalcli.read_grades()}
+        self.assertEqual((g["mock"]["口調"], g["mock"]["基準点との近さ"]), ("2", ""))
+        self.assertEqual((g["mock-keigo"]["口調"], g["mock-keigo"]["基準点との近さ"]), ("0", "遠い"))
+        self.assertIn("はい", g["mock-keigo"]["伏せて採点"])
+        self.assertEqual(g["mock-keigo"]["採点基準"], key["採点基準"]["sha256"][:12])
+
+    def test_bad_values_are_refused(self):
+        d = self.make()
+        key = json.loads((d / "key.json").read_text(encoding="utf-8"))
+        lab = next(iter(key["対応"]["D2"]))
+        for bad in (["3", "", "", "", "", ""], ["", "", "", "", "ちかい", ""]):
+            self.fill(d, {("D2", lab): bad})
+            with self.assertRaises(SystemExit):
+                self.run_cli("unblind", str(d), "--by", "つーちゃ", root=self.root)
+        self.assertEqual(evalcli.read_grades(), [])
+
+    def test_baseline_cannot_get_nearness(self):
+        d = self.make()
+        key = json.loads((d / "key.json").read_text(encoding="utf-8"))
+        base_lab = next(l for l, v in key["対応"]["D2"].items() if v["実行環境"] == "mock")
+        self.fill(d, {("D2", base_lab): ["2", "", "", "", "近い", ""]})
+        with self.assertRaises(SystemExit):
+            self.run_cli("unblind", str(d), "--by", "つーちゃ", root=self.root)
+
+
+class BaselineRankingTest(BlindTestCase):
+    def test_baseline_is_out_of_memory_ranking(self):
+        _, report, _ = self.run_cli("report", "b1", root=self.root)
+        sec = report[report.index("## 記憶の正確性の並び"):]
+        ranked = [l for l in sec.splitlines() if l[:2] in ("1.", "2.", "3.")]
+        self.assertFalse(any(" mock：" in l for l in ranked))
+        self.assertIn("（基準点・並びに入れない）mock", sec)
