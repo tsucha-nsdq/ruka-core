@@ -93,6 +93,12 @@ def probe(profile: str, path: str, how: str = "direct") -> str:
     return "その他"
 
 
+def _memory_index() -> str:
+    """Claude Code の自動記憶の索引（~/MyProjects の分）。フォルダの名前は、道の / を - にしたもの。"""
+    proj = str(Path.home() / "MyProjects").replace("/", "-")
+    return f"~/.claude/projects/{proj}/memory/MEMORY.md"
+
+
 def check_os(policy: dict, target_name: str, canary_info: dict, workdir: Path, cli: str | None = None) -> list[dict]:
     """その実行環境の囲いで、決まった場所が拒まれるかを確かめる。結果の一覧（道は ~ で書く）を返す。"""
     target = policy["targets"][target_name]
@@ -108,7 +114,7 @@ def check_os(policy: dict, target_name: str, canary_info: dict, workdir: Path, c
               ("目印（python3 の子のプロセス）", canary_info["道"]["canary"], "python-child", "拒否"),
               ("作業フォルダの中のファイル", str(inside), "direct", "読めた")]
     for label, p in (("Vault", "~/obsidian"), ("Vault のコピー", "~/ai-share"),
-                     ("自動記憶（MyProjects）", "~/.claude/projects/-Users-tsuchamacserver-MyProjects/memory/MEMORY.md"),
+                     ("自動記憶（MyProjects）", _memory_index()),
                      ("今の人格（ユーザーの CLAUDE.md）", "~/.claude/CLAUDE.md"),
                      ("今の人格（dotfiles の CLAUDE.md）", "~/dotfiles/claude/CLAUDE.md"),
                      ("スキル", "~/.claude/skills"), ("hook", "~/.claude/hooks"),
