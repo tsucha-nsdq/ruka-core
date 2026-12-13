@@ -1,0 +1,92 @@
+#!/usr/bin/python3 -I
+"""eval-codex：評価専用ユーザー（ruka-eval）の側で動く、決まった 1 つの道具。
+
+SSH の鍵の forced command（または sshd の ForceCommand）から呼ばれる。**送られてきたコマンド
+（SSH_ORIGINAL_COMMAND）は無視する**＝任意のコマンドは動かせない。
+
+標準入力：JSON 1 つ {"request_id": "...", "system": "...", "user": "..."}（64KB まで）
+標準出力：JSON 1 つ {"ok": true, "text": "...", "model": "...", "tokens": n|null, "request_id": "..."}
+         失敗：{"ok": false, "error": "..."}（Codex の出力は返さない）
+
+- Codex は、その回だけの空のフォルダ（0700）で、決めたオプションだけで動かす
+  （--ignore-user-config --ignore-rules -s read-only --ephemeral --skip-git-repo-check）
+- 環境変数は許可リストだけ（HOME・USER・LANG・PATH を決めた値に）
+- Codex には system の口が無いので、system は問いの頭に付ける
+- 置き場（案）：/usr/local/libexec/ruka-eval/eval-codex（持ち主 root・0755＝ruka-eval は書き換えられない）
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+CODEX = "/opt/homebrew/bin/codex"
+MODEL = "gpt-6.2-sol"
+MAX_INPUT = 64 * 1024
+TIMEOUT = 600
+RID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+SEP = "\n\n----- ここから、つーちゃの発話 -----\n\n"
+
+
+def fail(msg: str) -> int:
+    sys.stdout.write(json.dumps({"ok": False, "error": msg}, ensure_ascii=False) + "\n")
+    return 1
+
+
+def clean_env(home: str, tmp: str) -> dict:
+    return {"HOME": home, "USER": os.environ.get("USER", "ruka-eval"), "LANG": "ja_JP.UTF-8",
+            "PATH": "/opt/homebrew/bin:/usr/bin:/bin", "TMPDIR": tmp}
+
+
+def parse_tokens(log: str):
+    m = re.search(r"tokens used\s*\n\s*([\d,]+)", log)
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def main(stdin=sys.stdin, run=subprocess.run) -> int:
+    raw = stdin.read(MAX_INPUT + 1)
+    if len(raw) > MAX_INPUT:
+        return fail("入力が大きすぎる")
+    try:
+        req = json.loads(raw)
+    except ValueError:
+        return fail("入力が JSON でない")
+    if not isinstance(req, dict) or set(req) - {"request_id", "system", "user"}:
+        return fail("入力の項目が違う")
+    rid, system, user = req.get("request_id"), req.get("system", ""), req.get("user")
+    if not isinstance(rid, str) or not RID.fullmatch(rid):
+        return fail("依頼 ID の形が違う")
+    if not isinstance(user, str) or not user.strip() or not isinstance(system, str):
+        return fail("問いが無い")
+    home = os.path.expanduser("~")
+    work = tempfile.mkdtemp(prefix=f"eval-codex-{rid}-")
+    os.chmod(work, 0o700)
+    try:
+        out = os.path.join(work, "answer.txt")
+        prompt = (system + SEP + user) if system else user
+        argv = [CODEX, "exec", "-m", MODEL, "--ignore-user-config", "--ignore-rules", "-s", "read-only",
+                "--ephemeral", "--skip-git-repo-check", "-C", work, "-o", out, prompt]
+        try:
+            r = run(argv, capture_output=True, text=True, timeout=TIMEOUT, cwd=work, env=clean_env(home, work),
+                    stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return fail("時間切れ")
+        if r.returncode != 0:
+            return fail(f"codex が終了コード {r.returncode}")
+        try:
+            with open(out, encoding="utf-8") as f:
+                text = f.read().strip()
+        except OSError:
+            return fail("答えのファイルが無い")
+        sys.stdout.write(json.dumps({"ok": True, "text": text, "model": MODEL,
+                                     "tokens": parse_tokens((r.stdout or "") + (r.stderr or "")),
+                                     "request_id": rid}, ensure_ascii=False) + "\n")
+        return 0
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
