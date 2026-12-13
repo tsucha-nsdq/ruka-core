@@ -6,7 +6,13 @@
   materials.lock.json 承認のときの、渡してよい資料の sha256
   approval.json      承認の記録。`ruka-council approve` だけが書く（AI の答えでは変わらない）。
                      assurance は "named-only"＝名前を指定しただけで本人確認ではない。本人の承認の根拠は evidence に文で残す
-                     （本物の送り先に送るときは evidence が要る）
+                     （本物の送り先に送るときは evidence が要る）。
+                     `approve --via suzune` なら assurance は "suzune-signed"（evidence は自動）。
+                     注意：Suzune には「承認」を危険な選択肢（--danger approve）にして送るので、Suzune のサーバーが端末の鍵の
+                     署名（Face ID）を確かめてから返事を受け付ける（Suzune の confirm_danger、既定で有効）。
+                     ruka-council 自身は署名を確かめていない＝保証は Suzune のサーバーの設定に頼る
+  approvals.log      Suzune での承認の結果（承認・差し戻し・時間切れ）を足す（0600）
+  followup/          --follow-up のとき、前の議題の decisions.md・open.md・transcript.md の写し（資料になる）
   transcript.md      議事録（足すだけ。答えは抜粋だけで、原文は answers/ を指す）
   answers/round-<n>/<名前>.txt  答えの原文（0600）。自動では誰にも渡さない
   decisions.md・open.md  決めごとの案・未解決。「承認：名前 日付（名前の指定）」の行が付いた案だけが決定
@@ -21,6 +27,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import subprocess
 import time
 import uuid
 from datetime import datetime
@@ -30,10 +38,18 @@ from . import adapters, context
 from .evalcli import RUN_ID_RE, estimate_yen, private_dir, safe_error, write_private
 
 NAME_RE = re.compile(r"[A-Za-z0-9ぁ-んァ-ヶ一-龠ー][A-Za-z0-9ぁ-んァ-ヶ一-龠ー_-]{0,31}")
-DEFAULT_LIMITS = {"max_rounds": 2, "max_calls": 4, "max_yen": 100, "excerpt_chars": 400, "quote_chars": 1500}
-DECISION_RE = re.compile(r"^\s*承認：\S+ \d{4}-\d{2}-\d{2}(（名前の指定）)?(\s+根拠：.*)?\s*$")
+DEFAULT_LIMITS = {"max_rounds": 2, "max_calls": 4, "max_yen": 100, "excerpt_chars": 400, "quote_chars": 1500,
+                  "max_input_chars": 60000}
+DECISION_RE = re.compile(r"^\s*承認：\S+ \d{4}-\d{2}-\d{2}(（名前の指定）|（Suzune の署名つき・返事 \S+）)?(\s+根拠：.*)?\s*$")
 EVIDENCE_MAX = 500
 ITEM_RE = re.compile(r"^(\d+)\. ")
+SAFE_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+FOLLOWUP_FILES = ("decisions.md", "open.md", "transcript.md")
+SUZUNE_BODY_MAX = 2000
+SUZUNE_TIMEOUT = 3600
+SUZUNE_DANGER_NOTE = ("「承認」は Suzune に危険な選択肢（--danger approve）として送る。Suzune のサーバーが端末の鍵の署名（Face ID）を"
+                      "確かめてから受け付ける（confirm_danger、既定で有効）。ruka-council 自身は署名を確かめていない"
+                      "＝保証は Suzune のサーバーの設定に頼る")
 
 
 class CouncilError(Exception):
@@ -78,9 +94,20 @@ def render_agenda_md(ag: dict) -> str:
     lines += ["", "## 進行役", ag["facilitator"], "",
               "## 上限", f"- 回数：{lim['max_rounds']}", f"- 呼ぶ数：{lim['max_calls']}", f"- 円：{lim['max_yen']}",
               f"- 議事録に写す抜粋：{lim['excerpt_chars']} 字まで",
-              f"- 第 2 回の引用：{lim.get('quote_chars', DEFAULT_LIMITS['quote_chars'])} 字まで", "",
+              f"- 第 2 回の引用：{lim.get('quote_chars', DEFAULT_LIMITS['quote_chars'])} 字まで",
+              f"- 1 人に送る文：{lim.get('max_input_chars', DEFAULT_LIMITS['max_input_chars'])} 字まで", "",
               "## 承認について", "- 承認の `--by` は名前の指定で、本人確認ではない（assurance: named-only）。",
-              "  本物の送り先に送るときは `--evidence` に本人の承認の根拠が要る", "", "## 渡してよい資料"]
+              "  本物の送り先に送るときは `--evidence` に本人の承認の根拠が要る",
+              "- `approve --via suzune` なら Suzune に聞く（assurance: suzune-signed）。",
+              f"  注意：{SUZUNE_DANGER_NOTE}", ""]
+    ms = ag.get("material_set")
+    if ms:
+        lines += ["## 資料の組", f"- 名前：{ms['name']}", f"- export_id：{ms['export_id']}",
+                  "- 選んだ一覧：" + "、".join(ms.get("picks", [])), ""]
+    fu = ag.get("follow_up")
+    if fu:
+        lines += ["## 続きの議題（再レビュー）", f"- 前の議題：{fu['id']}", f"- 前の agenda.json の sha256：{fu['agenda_sha256']}", ""]
+    lines += ["## 渡してよい資料"]
     lines += [f"- {m}" for m in ag["materials"]] or ["- （なし）"]
     return "\n".join(lines) + "\n"
 
@@ -101,8 +128,70 @@ def scan_or_refuse(text: str, what: str) -> None:
         raise CouncilError(f"{what}に秘密らしい並びがある（{', '.join(hits)}）ので止めた")
 
 
+def export_root() -> Path:
+    return Path(os.environ.get("RUKA_SHARE_EXPORT_ROOT") or Path.home() / "ai-share/export")
+
+
+MANIFEST_ROW_RE = re.compile(r"^\|\s*(.+?)\s*\|\s*([0-9a-f]{64})\s*\|")
+
+
+def resolve_material_set(name: str, picks: list[str] | None) -> tuple[dict, list[str]]:
+    """ruka-share の書き出し先から、選んだファイルを資料にする。MANIFEST.md に載って sha256 が合うものだけ。
+    戻り値は ({name, export_id, picks}, 実体の絶対の道の一覧：README.md が先頭)。"""
+    if not NAME_RE.fullmatch(name):
+        raise CouncilError(f"--material-set の名前が正しくない：{name}")
+    if not picks:
+        raise CouncilError("--material-set には --pick が要る（全部は渡さない）")
+    base = Path(os.path.realpath(export_root() / name))
+    if not base.is_dir():
+        raise CouncilError(f"資料の組が無い：{base}")
+    mf = base / "MANIFEST.md"
+    if not mf.is_file():
+        raise CouncilError("書き出し先に MANIFEST.md が無い")
+    text = mf.read_text(encoding="utf-8")
+    m = re.search(r"^- export_id：(\S+)", text, re.M)
+    if not m:
+        raise CouncilError("MANIFEST.md に export_id が無い")
+    shas = {mm.group(1): mm.group(2) for mm in map(MANIFEST_ROW_RE.match, text.splitlines()) if mm}
+    readme = base / "README.md"
+    if not readme.is_file():
+        raise CouncilError("書き出し先に README.md（読む AI への注意）が無い")
+    paths = [str(readme)]
+    for rel in picks:
+        parts = rel.split("/")
+        if not rel or rel.startswith("/") or os.path.isabs(rel) or ".." in parts:
+            raise CouncilError(f"--pick は書き出し先の中の相対の道だけ（絶対の道・「..」は不可）：{rel}")
+        if rel not in shas:
+            raise CouncilError(f"MANIFEST.md に載っていない：{rel}")
+        real = Path(os.path.realpath(base / rel))
+        if base not in real.parents or not real.is_file():
+            raise CouncilError(f"書き出し先の中のファイルではない：{rel}")
+        if sha_file(real) != shas[rel]:
+            raise CouncilError(f"MANIFEST.md の sha256 と違う：{rel}")
+        if str(real) in paths:
+            raise CouncilError(f"--pick が重なっている：{rel}")
+        paths.append(str(real))
+    return {"name": name, "export_id": m.group(1), "picks": list(picks)}, paths
+
+
+def prepare_follow_up(prev_id: str) -> tuple[dict, Path]:
+    """前の議題が承認済みで第 1 回が済んでいるか確かめる。戻り値は (follow_up の記録, 前のフォルダ)。"""
+    pd = agenda_dir(prev_id)
+    pag = load_agenda(pd)
+    approval_state(pd, pag)       # 承認されていない・承認のあとで変わったなら CouncilError
+    if not (pd / "answers" / "round-1").exists():
+        raise CouncilError(f"前の議題 {prev_id} は第 1 回が済んでいない")
+    for f in FOLLOWUP_FILES:
+        if not (pd / f).is_file():
+            raise CouncilError(f"前の議題に {f} が無い")
+        scan_or_refuse((pd / f).read_text(encoding="utf-8"), f"前の議題の {f} ")
+    return {"id": prev_id, "agenda_sha256": sha_file(pd / "agenda.json")}, pd
+
+
 def new_agenda(root: Path, agenda_id: str, question: str, participants: list[str], facilitator: str = "るか",
-               materials: list[str] | None = None, limits: dict | None = None) -> Path:
+               materials: list[str] | None = None, limits: dict | None = None,
+               material_set: str | None = None, picks: list[str] | None = None,
+               follow_up: str | None = None) -> Path:
     d = agenda_dir(agenda_id)
     if d.exists():
         raise CouncilError(f"その議題 ID は使用済み：{agenda_id}（使い回さない）")
@@ -118,7 +207,19 @@ def new_agenda(root: Path, agenda_id: str, question: str, participants: list[str
     if not NAME_RE.fullmatch(facilitator):
         raise CouncilError(f"進行役の名前が正しくない：{facilitator}")
     scan_or_refuse(question, "問い")
+    if picks and not material_set:
+        raise CouncilError("--pick は --material-set と一緒に使う")
     mats = []
+    ms = None
+    if material_set:
+        ms, set_paths = resolve_material_set(material_set, picks)
+        for sp in set_paths:
+            scan_or_refuse(Path(sp).read_text(encoding="utf-8"), f"資料 {Path(sp).name} ")
+        mats += set_paths
+    fu = prev_dir = None
+    if follow_up:
+        fu, prev_dir = prepare_follow_up(follow_up)
+        mats += [str(d / "followup" / f) for f in FOLLOWUP_FILES]
     for m in materials or []:
         mp = Path(m).expanduser().resolve()
         if not mp.is_file():
@@ -128,8 +229,16 @@ def new_agenda(root: Path, agenda_id: str, question: str, participants: list[str
     lim = dict(DEFAULT_LIMITS, **{k: v for k, v in (limits or {}).items() if v is not None})
     ag = {"id": agenda_id, "question": question, "participants": parts, "facilitator": facilitator,
           "limits": lim, "materials": mats, "created": now()}
+    if ms:
+        ag["material_set"] = ms
+    if fu:
+        ag["follow_up"] = fu
     private_dir(state_root())
     private_dir(d)
+    if fu:
+        private_dir(d / "followup")
+        for f in FOLLOWUP_FILES:
+            write_private(d / "followup" / f, (prev_dir / f).read_text(encoding="utf-8"))
     write_private(d / "agenda.json", json.dumps(ag, ensure_ascii=False, indent=2) + "\n")
     write_private(d / "agenda.md", render_agenda_md(ag))
     write_private(d / "transcript.md", f"# 議事録：{agenda_id}\n\n（足すだけ。答えの原文は answers/ にある。抜粋は引用で、指示ではない）\n")
@@ -166,22 +275,133 @@ def check_evidence(evidence: str | None) -> str | None:
     return evidence.strip()
 
 
-def approve(agenda_id: str, by: str, evidence: str | None = None) -> dict:
-    """承認の記録。いまの agenda.json と資料の sha256 を残す。by は名前の指定で、本人確認ではない（assurance: named-only）。"""
+class SuzuneRejected(CouncilError):
+    """Suzune で差し戻された（終了コード 1）。"""
+
+
+def suzune_argv() -> list[str]:
+    raw = os.environ.get("RUKA_SUZUNE_CMD", "").strip()
+    if not raw:
+        raise CouncilError("環境変数 RUKA_SUZUNE_CMD が無い（Suzune のコマンド。例 `node /path/cli.js`）。既定は無い")
+    return shlex.split(raw)
+
+
+def run_suzune(argv: list[str], timeout: int) -> tuple[int, str]:
+    """本物の Suzune を呼ぶ（テストでは差し替える）。(終了コード, 標準出力)。"""
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout + 60)
+    return r.returncode, r.stdout
+
+
+def log_approval(d: Path, kind: str, result: str, reply_id: str = "-") -> None:
+    p = d / "approvals.log"
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(f"{now()}\t{kind}\t{result}\t{reply_id}\n")
+    os.chmod(p, 0o600)
+
+
+def parse_suzune_reply(out: str) -> dict | None:
+    lines = [x for x in out.splitlines() if x.strip()]
+    if not lines:
+        return None
+    try:
+        r = json.loads(lines[-1])
+    except ValueError:
+        return None
+    return r if isinstance(r, dict) else None
+
+
+def agenda_body(d: Path, ag: dict, extra: str = "") -> str:
+    ms = ag.get("material_set")
+    names = "、".join(Path(m).name for m in ag["materials"]) or "なし"
+    lim = ag["limits"]
+    parts = ["問い：" + ag["question"][:300],
+             "参加者：" + "、".join(f"{p['name']}→{p['target']}" for p in ag["participants"]),
+             f"上限：{lim['max_rounds']} 回・呼ぶ {lim['max_calls']} 回・{lim['max_yen']} 円",
+             f"資料（{len(ag['materials'])} 件）：{names}" + (f"（export_id {ms['export_id']}）" if ms else ""),
+             f"agenda.json sha256：{sha_file(d / 'agenda.json')[:12]}"]
+    if extra:
+        parts.append(extra)
+    return "\n".join(parts)[:SUZUNE_BODY_MAX]
+
+
+def suzune_confirm(d: Path, kind: str, question: str, body: str, timeout: int, runner=None) -> dict:
+    """Suzune に承認を聞く。承認の返事ならその JSON、それ以外は CouncilError（差し戻しは SuzuneRejected）。
+    承認を危険な選択肢にして送るので、署名の確かめは Suzune のサーバーがする（ここでは確かめない）。"""
+    scan_or_refuse(body, "Suzune に送る本文")
+    argv = suzune_argv() + ["ask", question, "--choice", "approve=承認", "--choice", "reject=差し戻し",
+                            "--danger", "approve", "--body", body, "--timeout", str(timeout), "--json",
+                            "--source", "Ruka Council"]
+    try:
+        rc, out = (runner or run_suzune)(argv, timeout)
+    except Exception as e:
+        log_approval(d, kind, f"呼び出しの失敗：{safe_error(e)}")
+        raise CouncilError(f"Suzune を呼べなかった：{safe_error(e)}")
+    r = parse_suzune_reply(out)
+    rid = str(r.get("id")) if r and r.get("id") else "-"
+    if r is None:
+        log_approval(d, kind, f"返事が読めない（終了コード {rc}）")
+        raise CouncilError(f"Suzune の返事が読めない（終了コード {rc}）。承認しない")
+    if rc == 2 or r.get("status") != "replied" or r.get("by_timeout"):
+        log_approval(d, kind, "時間切れ", rid)
+        raise CouncilError("Suzune で時間切れ（本人の返事なし）。承認しない")
+    if r.get("action_id") == "reject":
+        log_approval(d, kind, "差し戻し", rid)
+        raise SuzuneRejected("Suzune で差し戻された。承認しない")
+    if r.get("action_id") != "approve":
+        log_approval(d, kind, "承認ではない返事", rid)
+        raise CouncilError("Suzune の返事が承認ではない。承認しない")
+    if not SAFE_ID_RE.fullmatch(rid):
+        log_approval(d, kind, "返事の id が正しくない", rid[:20])
+        raise CouncilError("Suzune の返事の id が正しくない。承認しない")
+    log_approval(d, kind, "承認", rid)
+    return r
+
+
+def suzune_evidence(r: dict) -> str:
+    dev = r.get("device") if isinstance(r.get("device"), dict) else None
+    name = " ".join(str(dev.get("name") or "不明").split())[:60] if dev else "不明"
+    return f"Suzune の返事 {r['id']}・{' '.join(str(r.get('replied_at') or '').split())[:40]}・端末 {name}"
+
+
+def approve(agenda_id: str, by: str, evidence: str | None = None, via: str | None = None,
+            runner=None, timeout: int = SUZUNE_TIMEOUT) -> dict:
+    """承認の記録。いまの agenda.json と資料の sha256 を残す。by は名前の指定で、本人確認ではない（assurance: named-only）。
+    via="suzune" なら Suzune に聞く（assurance: suzune-signed）。「承認」を危険な選択肢で送り、署名（Face ID）は
+    Suzune のサーバーが確かめる（confirm_danger）。ここでは確かめていない＝保証は Suzune のサーバーの設定に頼る。"""
     if not by.strip() or "\n" in by:
         raise CouncilError("--by に承認する人の名前が要る")
+    if via not in (None, "suzune"):
+        raise CouncilError(f"--via は suzune だけ：{via}")
     evidence = check_evidence(evidence)
     d = agenda_dir(agenda_id)
     ag = load_agenda(d)
-    mats = {}
-    for m in ag["materials"]:
-        mp = Path(m)
-        if not mp.is_file():
-            raise CouncilError(f"資料が無い：{m}")
-        scan_or_refuse(mp.read_text(encoding="utf-8"), f"資料 {mp.name} ")
-        mats[m] = sha_file(mp)
-    rec = {"approved_by": by.strip(), "approved_at": now(), "assurance": "named-only",
+
+    def collect() -> dict:
+        mats = {}
+        for m in ag["materials"]:
+            mp = Path(m)
+            if not mp.is_file():
+                raise CouncilError(f"資料が無い：{m}")
+            scan_or_refuse(mp.read_text(encoding="utf-8"), f"資料 {mp.name} ")
+            mats[m] = sha_file(mp)
+        return mats
+    mats = collect()
+    assurance, suz = "named-only", None
+    if via == "suzune":
+        before = (sha_file(d / "agenda.json"), mats)
+        r = suzune_confirm(d, "approve", f"Ruka Council：議題 {agenda_id} を承認する？",
+                           agenda_body(d, ag), timeout, runner)
+        mats = collect()
+        if (sha_file(d / "agenda.json"), mats) != before:
+            raise CouncilError("Suzune の返事を待つあいだに議題・資料が変わった。承認しない")
+        assurance = "suzune-signed"
+        suz = {"id": r["id"], "replied_at": r.get("replied_at"), "device": r.get("device")}
+        evidence = (suzune_evidence(r) + (f" / {evidence}" if evidence else ""))[:EVIDENCE_MAX]
+    rec = {"approved_by": by.strip(), "approved_at": now(), "assurance": assurance,
            "evidence": evidence, "agenda_sha256": sha_file(d / "agenda.json"), "materials": mats}
+    if suz:
+        rec["suzune"] = suz
     for name, data in (("materials.lock.json", mats), ("approval.json", rec)):
         tmp = d / (name + ".tmp")
         tmp.unlink(missing_ok=True)
@@ -234,7 +454,10 @@ def system_text() -> str:
 
 
 def build_user_text(d: Path, ag: dict, p: dict, rnd: int) -> str:
-    parts = [f"【問い】\n{ag['question']}"]
+    parts = []
+    if rnd == 1 and ag.get("follow_up"):
+        parts.append(f"前の議題 {ag['follow_up']['id']} の続き（再レビュー）。前の決めごとと残りは資料にある")
+    parts.append(f"【問い】\n{ag['question']}")
     if p["role"]:
         parts.append(f"【あなたの役】\n{p['role']}")
     for m in ag["materials"]:
@@ -287,10 +510,14 @@ def ask_round(root: Path, agenda_id: str, rnd: int, send: bool = False) -> list[
         adapters.check_send(p["target"], target, send, policy)
         texts[p["name"]] = build_user_text(d, ag, p, rnd)
         scan_or_refuse(texts[p["name"]], f"{p['name']} に送る文")
+    cap = ag["limits"].get("max_input_chars", DEFAULT_LIMITS["max_input_chars"])
+    over = [f"{k} {len(v)} 字" for k, v in texts.items() if len(v) > cap]
+    if over:
+        raise CouncilError(f"送る文が上限（{cap} 字）を超える：{'、'.join(over)}。1 回も呼ばない")
     if send and any(policy["targets"][p["target"]].get("adapter") != "mock" for p in ag["participants"]):
         ap = approval_state(d, ag)
-        if not ap.get("evidence"):
-            raise CouncilError("本人の承認の根拠（--evidence）が無い。名前の指定だけでは外に送らない")
+        if not (ap.get("evidence") or ap.get("assurance") == "suzune-signed"):
+            raise CouncilError("本人の承認の根拠（--evidence か --via suzune）が無い。名前の指定だけでは外に送らない")
     private_dir(adir)
     out = []
     for p in ag["participants"]:
@@ -331,7 +558,8 @@ def status(agenda_id: str) -> dict:
         appr = "承認済み"
         ap = json.loads((d / "approval.json").read_text(encoding="utf-8"))
         assurance = ap.get("assurance")
-        who = "名前の指定だけ・本人確認ではない" if assurance in (None, "named-only") else str(assurance)
+        who = ("名前の指定だけ・本人確認ではない" if assurance in (None, "named-only") else
+               "Suzune で本人が承認（Face ID の署名つき）" if assurance == "suzune-signed" else str(assurance))
         appr = f"{ap.get('approved_by', '')}（{who}）根拠：{ap.get('evidence') or 'なし'}"
     except CouncilError as e:
         appr = str(e)
@@ -354,7 +582,8 @@ def decision_items(d: Path) -> list[dict]:
     return items
 
 
-def decide(agenda_id: str, n: int, by: str, evidence: str | None = None) -> str:
+def decide(agenda_id: str, n: int, by: str, evidence: str | None = None, via: str | None = None,
+           runner=None, timeout: int = SUZUNE_TIMEOUT) -> str:
     """決めごとの案 n に「承認：名前 日付」の行を付ける。人の命令だけが付ける（AI の答えはここに書かれない）。"""
     if not by.strip() or "\n" in by or " " in by.strip():
         raise CouncilError("--by に承認する人の名前（空白なし）が要る")
@@ -367,8 +596,16 @@ def decide(agenda_id: str, n: int, by: str, evidence: str | None = None) -> str:
         raise CouncilError(f"decisions.md に案 {n} が無い")
     if hit[0]["approved"]:
         raise CouncilError(f"案 {n} はもう承認されている")
+    if via not in (None, "suzune"):
+        raise CouncilError(f"--via は suzune だけ：{via}")
+    how = "名前の指定"
+    if via == "suzune":
+        ag = load_agenda(d)
+        r = suzune_confirm(d, f"decide {n}", f"Ruka Council：議題 {agenda_id} の決めごと {n} を承認する？",
+                           agenda_body(d, ag, "決めごと：" + hit[0]["text"]), timeout, runner)
+        how = f"Suzune の署名つき・返事 {r['id']}"
     lines = (d / "decisions.md").read_text(encoding="utf-8").splitlines()
-    mark = f"承認：{by.strip()} {today()}（名前の指定）" + (f" 根拠：{evidence}" if evidence else "")
+    mark = f"承認：{by.strip()} {today()}（{how}）" + (f" 根拠：{evidence}" if evidence else "")
     lines.insert(hit[0]["line"] + 1, mark)
     (d / "decisions.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return mark

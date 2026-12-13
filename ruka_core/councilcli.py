@@ -10,14 +10,17 @@ from . import adapters, context, council
 def cmd_new(a, root: Path) -> int:
     d = council.new_agenda(root, a.id, a.question, a.participant, a.facilitator, a.material,
                            {"max_rounds": a.max_rounds, "max_calls": a.max_calls, "max_yen": a.max_yen,
-                            "quote_chars": a.quote_chars})
+                            "quote_chars": a.quote_chars, "max_input_chars": a.max_input_chars},
+                           a.material_set, a.pick, a.follow_up)
     print(f"作った：{d}\nagenda.md を確かめて、よければ ruka-council approve {a.id} --by 名前")
     return 0
 
 
 def cmd_approve(a, root: Path) -> int:
-    rec = council.approve(a.id, a.by, a.evidence)
-    print(f"承認を記録した：{rec['approved_by']} {rec['approved_at']}（名前の指定だけ・本人確認ではない。"
+    rec = council.approve(a.id, a.by, a.evidence, a.via, timeout=a.timeout)
+    who = ("Suzune で本人が承認（Face ID の署名つき。署名の確かめは Suzune のサーバー）" if rec["assurance"] == "suzune-signed"
+           else "名前の指定だけ・本人確認ではない")
+    print(f"承認を記録した：{rec['approved_by']} {rec['approved_at']}（{who}。"
           f"根拠：{rec['evidence'] or 'なし'}。資料 {len(rec['materials'])} 件）")
     return 0
 
@@ -42,7 +45,7 @@ def cmd_status(a, root: Path) -> int:
 
 
 def cmd_decide(a, root: Path) -> int:
-    print(council.decide(a.id, a.n, a.by, a.evidence))
+    print(council.decide(a.id, a.n, a.by, a.evidence, a.via, timeout=a.timeout))
     return 0
 
 
@@ -60,10 +63,16 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--max-calls", type=int)
     n.add_argument("--max-yen", type=float)
     n.add_argument("--quote-chars", type=int, help="第 2 回に付ける引用の字数の上限（既定 1500）")
+    n.add_argument("--max-input-chars", type=int, help="1 人に送る文の字数の上限（既定 60000。超えたら 1 回も呼ばない）")
+    n.add_argument("--material-set", metavar="名前", help="ruka-share の書き出し先（RUKA_SHARE_EXPORT_ROOT/名前）を資料の組にする")
+    n.add_argument("--pick", action="append", metavar="相対の道", help="資料の組から渡すファイル（MANIFEST.md に載って sha256 が合うもの。必須）")
+    n.add_argument("--follow-up", metavar="前の議題ID", help="前の議題の続き（再レビュー）。決めごと・残り・議事録を資料に写す")
     p = sub.add_parser("approve", help="人が承認する（議題と資料の sha256 を記録）")
     p.add_argument("id")
     p.add_argument("--by", required=True, help="承認する人の名前（名前の指定で、本人確認ではない）")
     p.add_argument("--evidence", help="本人の承認の根拠の文（1 行・500 字まで）。本物の送り先に送るときは要る")
+    p.add_argument("--via", choices=["suzune"], help="Suzune に聞く（環境変数 RUKA_SUZUNE_CMD）。署名の確かめは Suzune のサーバー側")
+    p.add_argument("--timeout", type=int, default=council.SUZUNE_TIMEOUT, help="Suzune の返事を待つ秒（既定 3600）")
     k = sub.add_parser("ask", help="第 N 回を聞く")
     k.add_argument("id")
     k.add_argument("--round", type=int, required=True)
@@ -75,10 +84,15 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("n", type=int)
     d.add_argument("--by", required=True)
     d.add_argument("--evidence", help="本人の承認の根拠の文（1 行・500 字まで）")
+    d.add_argument("--via", choices=["suzune"], help="Suzune に聞く（環境変数 RUKA_SUZUNE_CMD）")
+    d.add_argument("--timeout", type=int, default=council.SUZUNE_TIMEOUT, help="Suzune の返事を待つ秒（既定 3600）")
     a = ap.parse_args(argv)
     try:
         return {"new": cmd_new, "approve": cmd_approve, "ask": cmd_ask, "status": cmd_status,
                 "decide": cmd_decide}[a.cmd](a, Path(a.root))
+    except council.SuzuneRejected as e:
+        print(f"差し戻された：{e}")
+        return 1
     except (council.CouncilError, adapters.NotApproved) as e:
         print(f"止めた：{e}")
         return 2

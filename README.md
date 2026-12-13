@@ -100,6 +100,13 @@ bin/ruka-council decide d1 1 --by つーちゃ [--evidence 文]   # decisions.md
 第 2 回の引用は 1 人あたり `quote_chars`（既定 1500 字、`new --quote-chars`）まで。切ったら「（ここで切った：元は N 字。原文は手元にある）」を付け、引用ごとにも秘密を検査する。
 `--by` は名前の指定で本人確認ではない（`approval.json` の `assurance: "named-only"`）。本物の送り先（adapter が mock 以外）に `ask --send` するには、本人の承認の根拠 `--evidence`（1 行・500 字まで）が要る。無ければ 1 回も呼ばずに止める（モックだけなら不要）。進行役は名前だけ（モデルは呼ばない）。
 
+追加（本番に向けた 4 つ）：
+- 資料の組：`new --material-set 名前 --pick 相対の道 ...`。`ruka-share` の書き出し先（`RUKA_SHARE_EXPORT_ROOT`/名前、既定 `~/ai-share/export/名前`）から、`MANIFEST.md` に載って sha256 が合うものだけを `--pick` で選ぶ（無ければ断る＝全部は渡さない）。書き出し先の `README.md`（読む AI への注意）は毎回資料の頭に入る。`agenda.json` に `material_set`（名前・export_id）を残す
+- 入力の上限：`max_input_chars`（既定 60000、`new --max-input-chars`）。送る文を全部作った段階で 1 人でも超えたら 1 回も呼ばない
+- 続きの議題：`new ... --follow-up 前の議題ID`。前の `decisions.md`・`open.md`・`transcript.md` を `followup/` に写して資料にする（承認のハッシュは写しに結びつく）。前の議題が承認済みで第 1 回が済んでいること
+- Suzune で承認：`approve <id> --by 名前 --via suzune`・`decide <id> <n> --by 名前 --via suzune`（`--timeout` 秒、既定 3600）。Suzune のコマンドは環境変数 `RUKA_SUZUNE_CMD`（既定なし）。承認なら `assurance: suzune-signed`、差し戻しは終了コード 1、時間切れは 2。結果は `approvals.log`。
+  **注意：「承認」を危険な選択肢（`--danger approve`）にして送るので、端末の鍵の署名（Face ID）の確かめは Suzune のサーバー（`confirm_danger`、既定で有効）がする。ruka-council 自身は署名を確かめていない＝保証は Suzune のサーバーの設定に頼る。** `suzune-signed` なら `--evidence` なしでも本物の送り先に送れる
+
 ## ruka-share（許可リストに載せた Vault の資料だけを、手元に書き出す）
 
 外の AI に読ませてよい資料を、**許可リスト（1 行 1 ファイル）に載せたものだけ**手元の置き場に写す。外への通信・アップロードはしない（置き場から先は別の話）。
