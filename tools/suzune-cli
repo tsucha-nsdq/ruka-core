@@ -1,0 +1,13 @@
+#!/bin/sh
+# Suzune の公式コマンド（手元のソースからビルドしたもの）を、いつもの設定で動かす入口。
+#   RUKA_SUZUNE_CMD=~/MyProjects/ruka-core/tools/suzune-cli として ruka-council から使う（ask で承認を聞く）
+# 設定は ~/.config/suzune/env（URL・トピック・送信トークン。値はここに書かない・表示しない）
+# ビルド：cd ~/MyProjects/suzune/server && npm ci && npm run build
+set -eu
+CONF=${SUZUNE_CONF:-$HOME/.config/suzune/env}
+CLI=${SUZUNE_CLI_JS:-$HOME/MyProjects/suzune/server/dist/cli.js}
+[ -r "$CONF" ] || { echo "suzune-cli: 設定がない" >&2; exit 2; }
+[ -r "$CLI" ] || { echo "suzune-cli: ビルドしたコマンドがない（$CLI）" >&2; exit 2; }
+set -a; . "$CONF"; set +a
+export SUZUNE_SOURCE="${SUZUNE_SOURCE:-Ruka Council}"
+exec /opt/homebrew/bin/node "$CLI" "$@"
