@@ -53,6 +53,7 @@ bin/ruka-eval unblind <blind のフォルダ> --by つーちゃ  # 書き込ん�
 6. **記憶の機密度は信頼された側で決める**：外から渡す記憶は `policy.json` の `trusted_memory`（機密度と中身の sha256）だけを信じる。中身が承認のときから変わっていたら止める。ファイルの申告では下げられない（上げるのは効く）
 7. **CLI の口の絞り込み**：その回だけの空の作業フォルダ（0700）・許可リストの環境変数だけ（鍵・トークンの名前は許可しても渡さない）・決めた PATH の中の絶対パス
 8. **送る直前のローカル性の確認**（Ollama、推論ごと）：`/api/status` の `cloud.disabled` が厳密に `true`・`cloud.source` が env／config／both、`/api/tags` でモデルが手元にあり（大きさあり・クラウドの印なし）ID が承認したもの。時間切れ・通信のエラー・壊れた JSON・項目の欠け・知らない形は **全部送らない**（状態 `refused`）。格を下げて続けたり、ほかのモデルへ切り替えたりはしない。結果は記録の「ローカル性の確認」列。**これは Ollama の設定の確かめで、ネットワークの通信そのものを止める保証ではない**
+3b. **評価専用ユーザーの口（`isolation_mode: "eval-user"`）の確かめ直し**：送る前に、`isolation_record` の `eval-codex の sha256` と今の `eval-codex の道`（無ければ `/usr/local/libexec/ruka-eval/eval-codex`）の中身の sha256 を比べ、違う・読めないなら送らない。CLI の版も、記録（`CLI の版`）と今（`version_argv0`、gpt-user は `/opt/homebrew/bin/codex`）が違えば送らない。確認は今回の検証結果と実行環境が一致している間だけ有効
 8b. **手元の確かめ**：`options`（`num_ctx` など）は policy.json の口ごとに渡す。Ollama の既定の文脈 4096 だと人格が黙って切れるので必ず指定する。Ollama は http・数字のループバック（127.0.0.1／::1）・ポート 11434・道 `/api/chat` だけ。プロキシを使わない・転送に従わない・名前にクラウドを含むモデルは断る
 9. **記録の守り**：置き場は 0700、ファイルは 0600。秘密らしい答えは原文を残さない。CLI の失敗の出力は記録に入れない。run_id は英数字・`-`・`_` だけで、使い済みなら止める
 10. GPT・Gemini は `ai-ask` 経由（読める範囲とお金の上限の決まりをそのまま使う）。`codex`・`llm` を直接は呼ばない
@@ -105,7 +106,11 @@ bin/ruka-council decide d1 1 --by つーちゃ [--evidence 文]   # decisions.md
 - 入力の上限：`max_input_chars`（既定 60000、`new --max-input-chars`）。送る文を全部作った段階で 1 人でも超えたら 1 回も呼ばない
 - 続きの議題：`new ... --follow-up 前の議題ID`。前の `decisions.md`・`open.md`・`transcript.md` を `followup/` に写して資料にする（承認のハッシュは写しに結びつく）。前の議題が承認済みで第 1 回が済んでいること
 - Suzune で承認：`approve <id> --by 名前 --via suzune`・`decide <id> <n> --by 名前 --via suzune`（`--timeout` 秒、既定 3600）。Suzune のコマンドは環境変数 `RUKA_SUZUNE_CMD`（既定なし）。承認なら `assurance: suzune-signed`、差し戻しは終了コード 1、時間切れは 2。結果は `approvals.log`。
-  **注意：「承認」を危険な選択肢（`--danger approve`）にして送るので、端末の鍵の署名（Face ID）の確かめは Suzune のサーバー（`confirm_danger`、既定で有効）がする。ruka-council 自身は署名を確かめていない＝保証は Suzune のサーバーの設定に頼る。** `suzune-signed` なら `--evidence` なしでも本物の送り先に送れる
+  **注意：「承認」を危険な選択肢（`--danger approve`）にして送るので、端末の鍵の署名（Face ID）の確かめは Suzune のサーバー（`confirm_danger`、既定で有効）がする。ruka-council 自身は署名を確かめていない＝保証は Suzune のサーバーの設定に頼る。**
+  ruka-council が保証するのは次の 3 つ：この返事 id はこの結びつけのために 1 回だけ使われた／結びつけの中身が変わっていない／期限の内。
+  結びつけ（`binding_digest`）は agenda_id・agenda.json の sha256・資料ごとの sha256・参加者（名前・送り先・policy の model）・上限（max_rounds・max_calls・max_yen・max_input_chars）・`expires_at`（`--valid-hours`、既定 24・最大 168）・`nonce`（承認のたびに新しい）の sha256。
+  本文の頭に結びつけの要約を入れて Suzune に送り、`approval.json` の `binding` に残す。呼ぶ前（`approval_state`）に毎回計算し直し、違えば・期限切れなら止める（`status` に digest の頭・期限・残りを出す）。
+  返事 id は状態のフォルダの `suzune-used.jsonl`（0600）に記録し、別の議題・決めごとでも 2 回目は承認しない。`approval.json` の返事 id が同じ議題・同じ digest の記録と合わなければ止める。`decide --via suzune` は決めごとの文の sha256 と議題の結びつけを本文に入れ、返事 id を同じ記録に入れる。 `suzune-signed` なら `--evidence` なしでも本物の送り先に送れる
 
 ## ruka-share（許可リストに載せた Vault の資料だけを、手元に書き出す）
 

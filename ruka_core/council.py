@@ -10,7 +10,14 @@
                      `approve --via suzune` なら assurance は "suzune-signed"（evidence は自動）。
                      注意：Suzune には「承認」を危険な選択肢（--danger approve）にして送るので、Suzune のサーバーが端末の鍵の
                      署名（Face ID）を確かめてから返事を受け付ける（Suzune の confirm_danger、既定で有効）。
-                     ruka-council 自身は署名を確かめていない＝保証は Suzune のサーバーの設定に頼る
+                     ruka-council 自身は署名を確かめていない＝保証は Suzune のサーバーの設定に頼る。
+                     ruka-council が保証するのは次の 3 つだけ：
+                       ・この返事 id は、この結びつけ（binding_digest）のために 1 回だけ使われた（suzune-used.jsonl）
+                       ・結びつけの中身（議題・資料の sha256・参加者の model・上限）が承認のあとで変わっていない
+                       ・承認の有効期限（既定 24 時間、最大 168 時間）の内
+                     binding_digest ＝ agenda_id・agenda.json の sha256・資料ごとの sha256・参加者（名前・送り先・model）・
+                     上限・expires_at・nonce を正規化した JSON の sha256。承認のたびに nonce が変わる。
+  <状態のフォルダ>/suzune-used.jsonl  使った Suzune の返事 id の記録（議題の外・0600・足すだけ）。別の議題でも使い回せない
   approvals.log      Suzune での承認の結果（承認・差し戻し・時間切れ）を足す（0600）
   followup/          --follow-up のとき、前の議題の decisions.md・open.md・transcript.md の写し（資料になる）
   transcript.md      議事録（足すだけ。答えは抜粋だけで、原文は answers/ を指す）
@@ -27,11 +34,12 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import adapters, context
@@ -47,6 +55,9 @@ SAFE_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 FOLLOWUP_FILES = ("decisions.md", "open.md", "transcript.md")
 SUZUNE_BODY_MAX = 2000
 SUZUNE_TIMEOUT = 3600
+VALID_HOURS_DEFAULT = 24
+VALID_HOURS_MAX = 168
+USED_FILE = "suzune-used.jsonl"
 SUZUNE_DANGER_NOTE = ("「承認」は Suzune に危険な選択肢（--danger approve）として送る。Suzune のサーバーが端末の鍵の署名（Face ID）を"
                       "確かめてから受け付ける（confirm_danger、既定で有効）。ruka-council 自身は署名を確かめていない"
                       "＝保証は Suzune のサーバーの設定に頼る")
@@ -66,6 +77,10 @@ def sha_file(path: Path) -> str:
 
 def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def now_dt() -> datetime:
+    return datetime.now().astimezone()
 
 
 def today() -> str:
@@ -174,11 +189,11 @@ def resolve_material_set(name: str, picks: list[str] | None) -> tuple[dict, list
     return {"name": name, "export_id": m.group(1), "picks": list(picks)}, paths
 
 
-def prepare_follow_up(prev_id: str) -> tuple[dict, Path]:
+def prepare_follow_up(prev_id: str, root: Path | None = None) -> tuple[dict, Path]:
     """前の議題が承認済みで第 1 回が済んでいるか確かめる。戻り値は (follow_up の記録, 前のフォルダ)。"""
     pd = agenda_dir(prev_id)
     pag = load_agenda(pd)
-    approval_state(pd, pag)       # 承認されていない・承認のあとで変わったなら CouncilError
+    approval_state(pd, pag, root, check_expiry=False)       # 承認されていない・承認のあとで変わったなら CouncilError（写すだけなので期限は見ない）
     if not (pd / "answers" / "round-1").exists():
         raise CouncilError(f"前の議題 {prev_id} は第 1 回が済んでいない")
     for f in FOLLOWUP_FILES:
@@ -218,7 +233,7 @@ def new_agenda(root: Path, agenda_id: str, question: str, participants: list[str
         mats += set_paths
     fu = prev_dir = None
     if follow_up:
-        fu, prev_dir = prepare_follow_up(follow_up)
+        fu, prev_dir = prepare_follow_up(follow_up, root)
         mats += [str(d / "followup" / f) for f in FOLLOWUP_FILES]
     for m in materials or []:
         mp = Path(m).expanduser().resolve()
@@ -249,8 +264,113 @@ def new_agenda(root: Path, agenda_id: str, question: str, participants: list[str
     return d
 
 
-def approval_state(d: Path, ag: dict) -> dict:
-    """承認の中身が今のファイルと合うか。合わなければ CouncilError。"""
+def material_key(d: Path, m: str) -> str:
+    """結びつけの資料の名前：議題フォルダの中なら相対の道、外なら絶対の道（同じ名前の別ファイルを区別する）。"""
+    mp = Path(m)
+    try:
+        return str(mp.relative_to(d))
+    except ValueError:
+        return str(mp)
+
+
+def binding_parts(d: Path, ag: dict, root: Path | None, expires_at: str, nonce: str) -> dict:
+    """結びつけに入れるもの。いまのファイルと policy から作る（承認のときと確かめのときで同じ関数）。"""
+    targets = context.load_policy(root or context.ROOT).get("targets", {})
+    mats = {}
+    for m in ag["materials"]:
+        mp = Path(m)
+        if not mp.is_file():
+            raise CouncilError(f"資料が無い：{m}")
+        mats[material_key(d, m)] = sha_file(mp)
+    lim = ag["limits"]
+    return {"agenda_id": ag["id"], "agenda_sha256": sha_file(d / "agenda.json"), "materials": mats,
+            "participants": [{"name": p["name"], "target": p["target"], "model": (targets.get(p["target"]) or {}).get("model")}
+                             for p in ag["participants"]],
+            "limits": {k: lim.get(k, DEFAULT_LIMITS.get(k)) for k in ("max_rounds", "max_calls", "max_yen", "max_input_chars")},
+            "expires_at": expires_at, "nonce": nonce}
+
+
+def binding_digest(parts: dict) -> str:
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def check_valid_hours(valid_hours) -> None:
+    if not isinstance(valid_hours, int) or isinstance(valid_hours, bool) or not 1 <= valid_hours <= VALID_HOURS_MAX:
+        raise CouncilError(f"--valid-hours は 1〜{VALID_HOURS_MAX} 時間：{valid_hours}")
+
+
+def new_binding(d: Path, ag: dict, root: Path | None, valid_hours: int = VALID_HOURS_DEFAULT) -> dict:
+    check_valid_hours(valid_hours)
+    expires = (now_dt() + timedelta(hours=valid_hours)).isoformat(timespec="seconds")
+    parts = binding_parts(d, ag, root, expires, secrets.token_hex(16))
+    return {"digest": binding_digest(parts), **{k: parts[k] for k in ("expires_at", "nonce", "participants", "limits", "materials")}}
+
+
+def recompute_digest(d: Path, ag: dict, root: Path | None, b: dict) -> str:
+    return binding_digest(binding_parts(d, ag, root, b.get("expires_at"), b.get("nonce")))
+
+
+def binding_header(b: dict) -> str:
+    models = "・".join(f"{p['name']}={p.get('model') or '?'}" for p in b["participants"])
+    return (f"結びつけ：{b['digest'][:16]}・有効期限 {b['expires_at']}・参加 {models}・予算 {b['limits']['max_yen']} 円"
+            f"・資料 {len(b['materials'])} 件")
+
+
+def read_used() -> list[dict]:
+    p = state_root() / USED_FILE
+    if not p.exists():
+        return []
+    rows = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            rows.append(r)
+    return rows
+
+
+def record_used(reply_id: str, agenda_id: str, digest: str, **extra) -> None:
+    private_dir(state_root())
+    p = state_root() / USED_FILE
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"reply_id": reply_id, "agenda_id": agenda_id, "digest": digest, "time": now(), **extra},
+                           ensure_ascii=False) + "\n")
+    os.chmod(p, 0o600)
+
+
+def refuse_reused_reply(reply_id: str) -> None:
+    if any(r.get("reply_id") == reply_id for r in read_used()):
+        raise CouncilError(f"Suzune の返事 {reply_id} は使用済み（使い回さない）。承認しない")
+
+
+def parse_expiry(text) -> datetime:
+    try:
+        t = datetime.fromisoformat(str(text))
+    except ValueError:
+        raise CouncilError("承認の有効期限が読めない。承認し直す")
+    return t if t.tzinfo else t.astimezone()
+
+
+def check_binding(d: Path, ag: dict, ap: dict, root: Path | None, check_expiry: bool = True) -> None:
+    b = ap.get("binding")
+    if not isinstance(b, dict) or not b.get("digest"):
+        raise CouncilError("承認に結びつけ（binding）が無い。承認し直す")
+    if recompute_digest(d, ag, root, b) != b["digest"]:
+        raise CouncilError("承認のあとで変わった：結びつけ（議題・資料・参加者の model・上限のどれか）")
+    rid = (ap.get("suzune") or {}).get("id")
+    if not any(r.get("reply_id") == rid and r.get("agenda_id") == ag["id"] and r.get("digest") == b["digest"]
+               for r in read_used()):
+        raise CouncilError("承認の Suzune の返事 id が、使用済みの記録（suzune-used.jsonl）と合わない。承認し直す")
+    if check_expiry and now_dt() >= parse_expiry(b.get("expires_at")):
+        raise CouncilError("承認の有効期限が切れた。承認し直す")
+
+
+def approval_state(d: Path, ag: dict, root: Path | None = None, check_expiry: bool = True) -> dict:
+    """承認の中身が今のファイルと合うか。合わなければ CouncilError。
+    suzune-signed なら結びつけ（binding）・返事 id の記録・有効期限も確かめる。"""
     p = d / "approval.json"
     if not p.exists():
         raise CouncilError("まだ承認されていない（ruka-council approve が要る）")
@@ -262,6 +382,8 @@ def approval_state(d: Path, ag: dict) -> dict:
     for path, sha in ap["materials"].items():
         if not Path(path).is_file() or sha_file(Path(path)) != sha:
             raise CouncilError(f"承認のあとで変わった：資料 {path}")
+    if ap.get("assurance") == "suzune-signed":
+        check_binding(d, ag, ap, root, check_expiry)
     return ap
 
 
@@ -311,7 +433,7 @@ def parse_suzune_reply(out: str) -> dict | None:
     return r if isinstance(r, dict) else None
 
 
-def agenda_body(d: Path, ag: dict, extra: str = "") -> str:
+def agenda_body(d: Path, ag: dict, extra: str = "", head: str = "") -> str:
     ms = ag.get("material_set")
     names = "、".join(Path(m).name for m in ag["materials"]) or "なし"
     lim = ag["limits"]
@@ -322,7 +444,7 @@ def agenda_body(d: Path, ag: dict, extra: str = "") -> str:
              f"agenda.json sha256：{sha_file(d / 'agenda.json')[:12]}"]
     if extra:
         parts.append(extra)
-    return "\n".join(parts)[:SUZUNE_BODY_MAX]
+    return "\n".join(([head] if head else []) + parts)[:SUZUNE_BODY_MAX]
 
 
 def suzune_confirm(d: Path, kind: str, question: str, body: str, timeout: int, runner=None) -> dict:
@@ -365,15 +487,19 @@ def suzune_evidence(r: dict) -> str:
 
 
 def approve(agenda_id: str, by: str, evidence: str | None = None, via: str | None = None,
-            runner=None, timeout: int = SUZUNE_TIMEOUT) -> dict:
+            runner=None, timeout: int = SUZUNE_TIMEOUT, valid_hours: int = VALID_HOURS_DEFAULT,
+            root: Path | None = None) -> dict:
     """承認の記録。いまの agenda.json と資料の sha256 を残す。by は名前の指定で、本人確認ではない（assurance: named-only）。
     via="suzune" なら Suzune に聞く（assurance: suzune-signed）。「承認」を危険な選択肢で送り、署名（Face ID）は
-    Suzune のサーバーが確かめる（confirm_danger）。ここでは確かめていない＝保証は Suzune のサーバーの設定に頼る。"""
+    Suzune のサーバーが確かめる（confirm_danger）。ここでは確かめていない＝保証は Suzune のサーバーの設定に頼る。
+    ここが保証するのは、返事 id が結びつけ（議題・資料の sha256・参加者の model・上限・期限・nonce）のために 1 回だけ使われたこと、
+    結びつけの中身が変わっていないこと、期限の内であること。"""
     if not by.strip() or "\n" in by:
         raise CouncilError("--by に承認する人の名前が要る")
     if via not in (None, "suzune"):
         raise CouncilError(f"--via は suzune だけ：{via}")
     evidence = check_evidence(evidence)
+    check_valid_hours(valid_hours)
     d = agenda_dir(agenda_id)
     ag = load_agenda(d)
 
@@ -387,14 +513,16 @@ def approve(agenda_id: str, by: str, evidence: str | None = None, via: str | Non
             mats[m] = sha_file(mp)
         return mats
     mats = collect()
-    assurance, suz = "named-only", None
+    assurance, suz, binding = "named-only", None, None
     if via == "suzune":
-        before = (sha_file(d / "agenda.json"), mats)
+        binding = new_binding(d, ag, root, valid_hours)
         r = suzune_confirm(d, "approve", f"Ruka Council：議題 {agenda_id} を承認する？",
-                           agenda_body(d, ag), timeout, runner)
+                           agenda_body(d, ag, head=binding_header(binding)), timeout, runner)
+        refuse_reused_reply(r["id"])
         mats = collect()
-        if (sha_file(d / "agenda.json"), mats) != before:
-            raise CouncilError("Suzune の返事を待つあいだに議題・資料が変わった。承認しない")
+        if recompute_digest(d, ag, root, binding) != binding["digest"]:
+            raise CouncilError("Suzune の返事を待つあいだに議題・資料・参加者の model・上限が変わった。承認しない")
+        record_used(r["id"], ag["id"], binding["digest"])
         assurance = "suzune-signed"
         suz = {"id": r["id"], "replied_at": r.get("replied_at"), "device": r.get("device")}
         evidence = (suzune_evidence(r) + (f" / {evidence}" if evidence else ""))[:EVIDENCE_MAX]
@@ -402,6 +530,7 @@ def approve(agenda_id: str, by: str, evidence: str | None = None, via: str | Non
            "evidence": evidence, "agenda_sha256": sha_file(d / "agenda.json"), "materials": mats}
     if suz:
         rec["suzune"] = suz
+        rec["binding"] = binding
     for name, data in (("materials.lock.json", mats), ("approval.json", rec)):
         tmp = d / (name + ".tmp")
         tmp.unlink(missing_ok=True)
@@ -431,9 +560,9 @@ def append_transcript(d: Path, text: str) -> None:
         f.write(text)
 
 
-def check_before_call(d: Path, ag: dict, rnd: int, remaining_calls_needed: int = 1) -> None:
+def check_before_call(d: Path, ag: dict, rnd: int, remaining_calls_needed: int = 1, root: Path | None = None) -> None:
     """呼ぶ前の関所（呼ぶたびに通る）。承認・STOP・回数・呼ぶ数・円。"""
-    approval_state(d, ag)
+    approval_state(d, ag, root)
     if (d / "STOP").exists():
         raise CouncilError("STOP があるので呼ばない")
     lim = ag["limits"]
@@ -503,7 +632,7 @@ def ask_round(root: Path, agenda_id: str, rnd: int, send: bool = False) -> list[
     if rnd >= 2 and not (d / "answers" / f"round-{rnd - 1}").exists():
         raise CouncilError(f"第 {rnd - 1} 回の答えが無いので第 {rnd} 回は聞けない")
     n = len(ag["participants"])
-    check_before_call(d, ag, rnd, remaining_calls_needed=n)      # 回の分が収まらないなら 1 回も呼ばない
+    check_before_call(d, ag, rnd, remaining_calls_needed=n, root=root)      # 回の分が収まらないなら 1 回も呼ばない
     texts = {}
     for p in ag["participants"]:                                  # 送る文を先に全部作って検査（途中で止まらないように）
         target = policy["targets"][p["target"]]
@@ -515,13 +644,13 @@ def ask_round(root: Path, agenda_id: str, rnd: int, send: bool = False) -> list[
     if over:
         raise CouncilError(f"送る文が上限（{cap} 字）を超える：{'、'.join(over)}。1 回も呼ばない")
     if send and any(policy["targets"][p["target"]].get("adapter") != "mock" for p in ag["participants"]):
-        ap = approval_state(d, ag)
+        ap = approval_state(d, ag, root)
         if not (ap.get("evidence") or ap.get("assurance") == "suzune-signed"):
             raise CouncilError("本人の承認の根拠（--evidence か --via suzune）が無い。名前の指定だけでは外に送らない")
     private_dir(adir)
     out = []
     for p in ag["participants"]:
-        check_before_call(d, ag, rnd)
+        check_before_call(d, ag, rnd, root=root)
         target = policy["targets"][p["target"]]
         ad = adapters.make_adapter(target, policy)
         t0 = time.monotonic()
@@ -549,23 +678,29 @@ def ask_round(root: Path, agenda_id: str, rnd: int, send: bool = False) -> list[
     return out
 
 
-def status(agenda_id: str) -> dict:
+def status(agenda_id: str, root: Path | None = None) -> dict:
     d = agenda_dir(agenda_id)
     ag = load_agenda(d)
     led = read_ledger(d)
+    binding = None
     try:
-        approval_state(d, ag)
+        approval_state(d, ag, root)
         appr = "承認済み"
         ap = json.loads((d / "approval.json").read_text(encoding="utf-8"))
         assurance = ap.get("assurance")
         who = ("名前の指定だけ・本人確認ではない" if assurance in (None, "named-only") else
                "Suzune で本人が承認（Face ID の署名つき）" if assurance == "suzune-signed" else str(assurance))
         appr = f"{ap.get('approved_by', '')}（{who}）根拠：{ap.get('evidence') or 'なし'}"
+        b = ap.get("binding")
+        if isinstance(b, dict) and b.get("digest"):
+            left = parse_expiry(b.get("expires_at")) - now_dt()
+            binding = {"digest": b["digest"], "expires_at": b["expires_at"], "remaining_seconds": int(left.total_seconds())}
+            appr += f" 結びつけ {b['digest'][:16]}・有効期限 {b['expires_at']}（残り {left.total_seconds() / 3600:.1f} 時間）"
     except CouncilError as e:
         appr = str(e)
     rounds = sorted(int(x.name.split("-")[1]) for x in (d / "answers").glob("round-*"))
     items = decision_items(d)
-    return {"id": ag["id"], "facilitator": ag["facilitator"], "approval": appr, "stop": (d / "STOP").exists(),
+    return {"id": ag["id"], "facilitator": ag["facilitator"], "approval": appr, "binding": binding, "stop": (d / "STOP").exists(),
             "rounds_done": rounds, "calls": len(led), "yen": sum(float(r.get("yen") or 0) for r in led),
             "limits": ag["limits"], "decisions": items,
             "md_differs": (d / "agenda.md").read_text(encoding="utf-8") != render_agenda_md(ag)}
@@ -583,7 +718,7 @@ def decision_items(d: Path) -> list[dict]:
 
 
 def decide(agenda_id: str, n: int, by: str, evidence: str | None = None, via: str | None = None,
-           runner=None, timeout: int = SUZUNE_TIMEOUT) -> str:
+           runner=None, timeout: int = SUZUNE_TIMEOUT, root: Path | None = None) -> str:
     """決めごとの案 n に「承認：名前 日付」の行を付ける。人の命令だけが付ける（AI の答えはここに書かれない）。"""
     if not by.strip() or "\n" in by or " " in by.strip():
         raise CouncilError("--by に承認する人の名前（空白なし）が要る")
@@ -601,8 +736,20 @@ def decide(agenda_id: str, n: int, by: str, evidence: str | None = None, via: st
     how = "名前の指定"
     if via == "suzune":
         ag = load_agenda(d)
+        text_sha = hashlib.sha256(hit[0]["text"].encode("utf-8")).hexdigest()
+        binding = new_binding(d, ag, root)
+        # 決めごとの文も含めた結びつけ。使い回しの記録の digest はこれ
+        digest = hashlib.sha256(f"decide:{n}:{text_sha}:{binding['digest']}".encode("utf-8")).hexdigest()
+        head = (f"結びつけ：決めごと {n} の sha256 {text_sha[:16]}・議題の結びつけ {binding['digest'][:16]}・参加 "
+                + "・".join(f"{p['name']}={p.get('model') or '?'}" for p in binding["participants"]))
         r = suzune_confirm(d, f"decide {n}", f"Ruka Council：議題 {agenda_id} の決めごと {n} を承認する？",
-                           agenda_body(d, ag, "決めごと：" + hit[0]["text"]), timeout, runner)
+                           agenda_body(d, ag, "決めごと：" + hit[0]["text"], head), timeout, runner)
+        refuse_reused_reply(r["id"])
+        now_items = [x for x in decision_items(d) if x["n"] == n]
+        if (recompute_digest(d, ag, root, binding) != binding["digest"] or not now_items
+                or now_items[0]["text"] != hit[0]["text"] or now_items[0]["approved"]):
+            raise CouncilError("Suzune の返事を待つあいだに議題・資料・決めごとが変わった。承認しない")
+        record_used(r["id"], ag["id"], digest, decision=n, decision_sha256=text_sha)
         how = f"Suzune の署名つき・返事 {r['id']}"
     lines = (d / "decisions.md").read_text(encoding="utf-8").splitlines()
     mark = f"承認：{by.strip()} {today()}（{how}）" + (f" 根拠：{evidence}" if evidence else "")
