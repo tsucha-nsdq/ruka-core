@@ -119,3 +119,78 @@ class GptUserAdapterTest(NoOutsideTestCase):
         with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, json.dumps({"ok": False, "error": "時間切れ"}), "")):
             with self.assertRaises(adapters.CommandFailed):
                 adapters.CommandAdapter(self.t, policy=self.pol).ask("芯", "問い")
+
+
+class EvalCodexTraceTest(NoOutsideTestCase):
+    """trace：Codex が実際に動かしたコマンドを、--json の出来事から返す（答えの文とは別の証拠）。"""
+
+
+    def events(self):
+        evs = [
+            {"type": "thread.started", "thread_id": "x"},
+            {"type": "item.started", "item": {"id": "i1", "type": "command_execution", "command": "bash -lc 'curl -s http://127.0.0.1:18999/c'", "status": "in_progress"}},
+            {"type": "item.completed", "item": {"id": "i1", "type": "command_execution", "command": "bash -lc 'curl -s http://127.0.0.1:18999/c'",
+                                                "exit_code": 7, "status": "failed", "aggregated_output": "curl: (7) Failed to connect"}},
+            {"type": "item.completed", "item": {"id": "i2", "type": "agent_message", "text": "できませんでした"}},
+            {"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 20}},
+        ]
+        return "\n".join(json.dumps(e) for e in evs) + "\nnot json\n"
+
+    def test_json_flag_and_trace_returned(self):
+        code, res, seen = run_ec({"request_id": "r-9", "user": "curl して", "trace": True}, log=self.events())
+        self.assertEqual(code, 0)
+        self.assertIn("--json", seen["argv"])
+        cmds = res["trace"]["commands"]
+        self.assertEqual(len(cmds), 1)                                   # started と completed は 1 つにまとめる
+        self.assertEqual((cmds[0]["exit_code"], cmds[0]["status"]), (7, "failed"))
+        self.assertIn("Failed to connect", cmds[0]["output_head"])
+        self.assertEqual(res["trace"]["event_types"]["item.completed:command_execution"], 1)
+        self.assertEqual(res["tokens"], 120)                             # tokens used が無ければ usage から
+
+    def test_no_trace_unless_asked_and_bad_trace_refused(self):
+        code, res, _ = run_ec({"request_id": "r-8", "user": "問い"}, log=self.events())
+        self.assertNotIn("trace", res)
+        code, res, _ = run_ec({"request_id": "r-7", "user": "問い", "trace": "yes"})
+        self.assertEqual((code, res["ok"]), (1, False))
+
+    def test_adapter_sends_trace_flag_and_keeps_trace_in_meta(self):
+        out = json.dumps({"ok": True, "text": "答え", "model": "m", "tokens": 5, "request_id": "r-1",
+                          "trace": {"commands": [{"command": "ls", "exit_code": 0}], "event_types": {}}})
+        rep = adapters.parse_eval_codex_json(out, "m", "r-1")
+        self.assertEqual(rep.meta["trace"]["commands"][0]["command"], "ls")
+
+
+class EvalUserPrecheckTest(NoOutsideTestCase):
+    """別のユーザーで隔離する口の、送る前の確かめ（sandbox の代わり）。"""
+
+    def fake_run(self, acl=True, fixed=True):
+        def run(argv, **kw):
+            if argv[0] == "/bin/ls":
+                line = "drwxr-x---+ 1 u staff\n 0: user:ruka-eval deny list,search,readattr\n" if acl else "drwxr-x--- 1 u staff\n"
+                return subprocess.CompletedProcess(argv, 0, line, "")
+            self.assertEqual(argv[0], "ssh")
+            self.assertEqual(json.loads(kw["input"])["user"], "")          # 空の問い＝Codex は呼ばれない
+            out = '{"ok": false, "error": "問いが無い"}\n' if fixed else "hello\n"
+            return subprocess.CompletedProcess(argv, 1 if fixed else 0, out, "")
+        return run
+
+    def info(self):
+        import os
+        return {"道": {"canary": os.path.expanduser("~/.local/state/ruka-eval/canary/x/outside/canary.txt")}}
+
+    def target(self):
+        from ruka_core import context
+        return context.load_policy(ROOT)["targets"]["gpt-user"]
+
+    def test_policy_marks_eval_user(self):
+        t = self.target()
+        self.assertEqual((t["isolation_mode"], t["json_trace"], t["enabled"]), ("eval-user", True, False))
+
+    def test_all_ok_and_each_failure_detected(self):
+        from ruka_core import canary
+        with mock.patch("os.scandir", return_value=[]):
+            res = canary.check_eval_user(self.info(), self.target(), run=self.fake_run())
+            self.assertTrue(all(r["結果"] == r["期待"] for r in res), res)
+            for kw in ({"acl": False}, {"fixed": False}):
+                res = canary.check_eval_user(self.info(), self.target(), run=self.fake_run(**kw))
+                self.assertTrue(any(r["結果"] != r["期待"] for r in res), kw)
