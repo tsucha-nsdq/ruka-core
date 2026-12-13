@@ -134,3 +134,12 @@ bin/ruka-share export [同じ] [--by 名前] [--dry-run]
 - 加工のあとに検査（`scan_secrets`＋ホスト名・Tailscale・LAN の IP・ホームや Vault のパス・会社・案件名・メールアドレス）。当たれば何も書き出さず終了コード 1。出すのはファイル・行番号・種類の名前だけで、値は出さない
 - 書き出しは out の隣の一時フォルダに全部作ってから入れ替える（外したファイルは消え、途中で落ちても前の out は残る）。フォルダ 0700・ファイル 0600
 - out に `README.md`（読む AI への注意）・`MANIFEST.md`（export_id・ファイルと sha256・抜いた区間・前回との差）・`EXPORT-LOG.md`（履歴）。state に `manifest-<export_id>.json`・`latest.json`・`export-log.tsv`
+
+## main へのマージの関所（merge-gate）
+
+main は作業ブランチのマージだけで進める。関所は git の hook（`tools/git-hooks/`）：
+
+- `pre-merge-commit`・`pre-commit` → `merge-gate`：main でのマージの結果で全部のテストを流し、**終了コードが 0 で、テストの数が読めたときだけ** マージのコミットを作る。マージでない直接のコミットは止める。結果は `.git/merge-gate.tsv`（時刻・対象のコミット・前の main・ツリー・終了コード・テストの数）
+- `reference-transaction`：main を動かす直前に、新しい main のツリーが merge-gate を終了コード 0 で通ったかを見る。通っていなければ止める（`--no-verify`・早送り・amend・reset でも効く）
+
+入れ方（clone のたびに 1 回）：`git config core.hooksPath tools/git-hooks && git config merge.ff false`

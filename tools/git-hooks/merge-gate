@@ -1,0 +1,38 @@
+#!/bin/sh
+# main へのマージの関所（2026-12-13 つーちゃの指示：テストの終了コードと対象のコミットを確かめて、強制で止める）
+#
+#   pre-merge-commit・pre-commit から呼ぶ：今の main で
+#     - マージの途中（MERGE_HEAD がある）なら、マージした結果で全部のテストを流す。終了コードが 0 でなければ止める
+#     - マージでない直接のコミットは止める（main は作業ブランチのマージだけで進める）
+#   結果は .git/merge-gate.tsv に 1 行（時刻・対象のコミット・前の main・ツリー・終了コード・テストの数）
+#   reference-transaction（下）が、main を動かすたびに「そのツリーが関所を終了コード 0 で通ったか」を見る
+#   ＝ --no-verify や早送りでも、関所を通っていない中身では main は動かない
+set -u
+branch=$(git symbolic-ref --short -q HEAD || echo "")
+[ "$branch" = "main" ] || exit 0
+gd=$(git rev-parse --git-dir)
+log="$gd/merge-gate.tsv"
+if [ ! -f "$gd/MERGE_HEAD" ]; then
+  echo "merge-gate: main には直接コミットしない（作業ブランチを切って、マージで入れる）" >&2
+  exit 1
+fi
+if ! git diff --quiet; then
+  echo "merge-gate: 作業ツリーに、マージに入らない変更がある。テストの対象がずれるので止める" >&2
+  exit 1
+fi
+target=$(cat "$gd/MERGE_HEAD" | head -1)
+tree=$(git write-tree)
+out=$(mktemp -d)/t.txt
+/usr/bin/python3 -m unittest discover -s tests > "$out" 2>&1
+rc=$?
+ran=$(grep -E '^Ran [0-9]+ tests' "$out" | awk '{print $2}')
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$target" "$(git rev-parse HEAD)" "$tree" "$rc" "${ran:-?}" >> "$log"
+if [ "$rc" -ne 0 ] || [ -z "$ran" ]; then
+  echo "merge-gate: テストが通らない（終了コード $rc・${ran:-?} 本）。マージしない" >&2
+  grep -E '^(FAIL|ERROR):' "$out" | head -10 >&2
+  rm -rf "$(dirname "$out")"
+  exit 1
+fi
+rm -rf "$(dirname "$out")"
+echo "merge-gate: テスト $ran 本・終了コード 0（対象 ${target%"${target#???????}"}）" >&2
+exit 0
