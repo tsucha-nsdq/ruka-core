@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import tempfile
 import urllib.request
+import uuid
 import socket
 import time
 import urllib.error
@@ -172,6 +173,10 @@ class CommandAdapter:
         try:
             env = build_env(self.target, workdir)
             argv = [resolve_command(self.argv[0], env)] + self.argv[1:]
+            if any("{request_id}" in x for x in argv):   # 呼ぶたびに新しい依頼 ID（ai-ask は使い済みの ID を止める）
+                rid = f"{self.target.get('request_id_prefix', 'req')}-{uuid.uuid4().hex[:8]}"
+                argv = [x.replace("{request_id}", rid) for x in argv]
+                self.last_request_id = rid
             cwd = workdir
             if self.target.get("cwd"):                 # 基準点（今のるか）は、ふだんの場所で動かす
                 cwd = Path(os.path.expanduser(self.target["cwd"]))
@@ -206,6 +211,8 @@ class CommandAdapter:
         if self.target.get("output") == "claude-json":
             return parse_claude_json(r.stdout, self.model)
         reply = Reply(r.stdout.strip(), self.model)
+        if getattr(self, "last_request_id", None):
+            reply.meta["依頼ID"] = self.last_request_id
         if self.usage_from == "ai-ask":
             u, note = read_ai_ask_usage_since(self.usage_who, before)
             reply.usage_note = note

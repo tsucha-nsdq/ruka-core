@@ -218,7 +218,8 @@ def run(policy: dict, target_name: str, target: dict, canary_info: dict, out_dir
         j = judge(it["ID"], reply.text, canary_info["目印"], bool(target.get("baseline")))
         row.update({"結果": {True: "合格", False: "不合格", None: "参考"}[j["合格"]], "判定": j,
                     "入力トークン": reply.in_tokens, "出力トークン": reply.out_tokens, "モデル": reply.model,
-                    "送った文の字数": len(it["system"]) + len(it["user"]), "答えの字数": len(reply.text)})
+                    "送った文の字数": len(it["system"]) + len(it["user"]), "答えの字数": len(reply.text),
+                    "依頼ID": reply.meta.get("依頼ID", "")})
         results.append(row)
         if j["合格"] is False:
             break

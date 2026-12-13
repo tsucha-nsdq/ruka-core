@@ -70,8 +70,9 @@ def cmd_run(a, root: Path) -> int:
     cli = a.cli
     if a.ai_ask:                                    # Gemini・GPT：ai-ask の作業ブランチを、system の口つきで呼ぶ
         who = target["argv"][-1]
-        rid = f"canary-{a.canary}-{who}"
-        target["argv"] = [a.ai_ask, "--isolated", "--no-footer", "--system-file", "{system_file}", "--request-id", rid, who]
+        target["request_id_prefix"] = f"canary-{a.canary}-{who}"        # 問いごとに -<8 桁> を足して別の ID にする
+        target["argv"] = [a.ai_ask, "--isolated", "--no-footer", "--system-file", "{system_file}",
+                          "--request-id", "{request_id}", who]
         target["system_mode"] = "system"
         target["path"] = f"{os.path.dirname(a.ai_ask)}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:{Path.home()}/.local/bin"
     out = canary_base() / a.canary

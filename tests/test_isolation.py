@@ -236,3 +236,25 @@ class CanaryRunTest(NoOutsideTestCase):
         self.run_it(["a", "b", "c", "d"])
         for system, user in self.adapter.calls:
             self.assertNotIn(self.info["目印"], system + user)
+
+
+class RequestIdTest(NoOutsideTestCase):
+    """{request_id} は呼ぶたびに別の ID になる（ai-ask は使い済みの ID を止めるため）。"""
+
+    def test_each_call_gets_new_id(self):
+        seen = []
+
+        def fake(argv, **kw):
+            seen.append(argv[argv.index("--request-id") + 1])
+            return subprocess.CompletedProcess(argv, 0, "x", "")
+
+        t = {"adapter": "command", "argv": ["ai-ask", "--request-id", "{request_id}", "gemini"],
+             "system_mode": "prepend", "request_id_prefix": "canary-x-gemini"}
+        with mock.patch("ruka_core.adapters.shutil.which", side_effect=lambda n, path=None: f"/usr/bin/{n}"), \
+                mock.patch("subprocess.run", side_effect=fake):
+            ad = adapters.CommandAdapter(t)
+            r1 = ad.ask("s", "u")
+            r2 = ad.ask("s", "u")
+        self.assertEqual(len(set(seen)), 2)
+        self.assertTrue(all(x.startswith("canary-x-gemini-") for x in seen))
+        self.assertEqual((r1.meta["依頼ID"], r2.meta["依頼ID"]), tuple(seen))
