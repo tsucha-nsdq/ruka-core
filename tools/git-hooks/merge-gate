@@ -32,6 +32,24 @@ out=$(mktemp -d)/t.txt
 /usr/bin/python3 -m unittest discover -s tests > "$out" 2>&1
 rc=$?
 ran=$(grep -E '^Ran [0-9]+ tests' "$out" | awk '{print $2}')
+# console のテスト（.venv-console があるときだけ。無ければ本体のテストだけで判定）
+root=$(git rev-parse --show-toplevel)
+if [ -x "$root/.venv-console/bin/python" ]; then
+  cout=$(mktemp -d)/c.txt
+  (cd "$root" && .venv-console/bin/python -m unittest discover -s console/tests -t .) > "$cout" 2>&1
+  crc=$?
+  cran=$(grep -E '^Ran [0-9]+ tests' "$cout" | awk '{print $2}')
+  if [ "$crc" -ne 0 ] || [ -z "$cran" ]; then
+    rc=1
+    echo "merge-gate: console のテストが通らない（終了コード ${crc}）" >&2
+    grep -E '^(FAIL|ERROR):' "$cout" | head -10 >&2
+  else
+    echo "merge-gate: console のテスト $cran 本・終了コード 0" >&2
+  fi
+  rm -rf "$(dirname "$cout")"
+else
+  echo "merge-gate: console のテストは流していない（.venv-console が無い）" >&2
+fi
 printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$target" "$(git rev-parse HEAD)" "$tree" "$rc" "${ran:-?}" >> "$log"
 if [ "$rc" -ne 0 ] || [ -z "$ran" ]; then
   echo "merge-gate: テストが通らない（終了コード ${rc}・${ran:-?} 本）。マージしない" >&2
