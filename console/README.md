@@ -16,6 +16,12 @@ python3.12 -m venv .venv-console     # ~/.local/share/mise/installs/python/3.12/
 RUKA_CONSOLE_OWNER=<tailscale のログイン名> .venv-console/bin/uvicorn console.app:app --host 127.0.0.1 --port <空き>
 ```
 
+### コードを変えたら起動し直す
+
+uvicorn は起動した時のコードのまま動く。**コードを変えたら Console（uvicorn）を起動し直す。**
+起動中のコードの版は、`/api/status` の `head`（今の HEAD）と `running_commit`（起動した時の HEAD）で比べる。違えば古いコードで動いている。
+画面の「状態」にも「起動中のコード」と「今の HEAD」を並べ、違うときは「起動し直す」と出る。
+
 ## 許可リスト
 
 見せる会話・議題は `~/.local/state/ruka-console/allow.json`（`RUKA_CONSOLE_STATE` で置き場を変えられる）に書いたものだけ。無い・壊れている → 何も見せない。
@@ -28,7 +34,7 @@ id は `[A-Za-z0-9_-]{1,64}` だけ。
 
 ## API（say 以外は GET のみ）
 
-`/api/chats`・`/api/chats/{id}`・`/api/project`（`RUKA_CONSOLE_HUB` のハブの「現在地と計画」。ruka-share の検査に当たれば表示しない）・`/api/council`・`/api/council/{id}`・`/api/status`・`/healthz`
+`/api/chats`・`/api/chats/{id}`（返事ごとに、その回の資料 `sources` と、今の資料の sha256 `current_sha256` を道ごとに足す。画面は返事の `［出典 Sn］` を、その返事の行の `sources` で引く）・`/api/chats/{id}/say/{key}`（送信の状態の照会。台帳を読むだけで、モデルは呼ばない・書かない）・`/api/project`（`RUKA_CONSOLE_HUB` のハブの「現在地と計画」。ruka-share の検査に当たれば表示しない）・`/api/council`・`/api/council/{id}`・`/api/status`・`/healthz`
 
 ## テスト
 

@@ -40,12 +40,19 @@ function details(label, body) {
   return d;
 }
 
-// 小さな Markdown 変換（見出し・表・箇条書き・太字だけ）。DOM と textContent だけで組む。
-function inline(parent, text) {
-  text.split(/(\*\*[^*]+\*\*)/).forEach(part => {
+// 小さな Markdown 変換（見出し・太字・コード・箇条書き・番号つき・表・段落）。DOM と textContent だけで組む。
+// リンクは文字のまま（要素にしない）。ctx.onCite があれば、［出典 Sn］を押せるボタンにする。
+function inline(parent, text, ctx) {
+  text.split(/(\*\*[^*]+\*\*|`[^`]+`|［出典\s*[^］]*］)/).forEach(part => {
     if (!part) return;
     if (part.length > 4 && part.startsWith("**") && part.endsWith("**")) parent.appendChild(el("strong", "", part.slice(2, -2)));
-    else parent.appendChild(document.createTextNode(part));
+    else if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) parent.appendChild(el("code", "", part.slice(1, -1)));
+    else if (ctx && ctx.onCite && /^［出典\s*[^］]*］$/.test(part)) {
+      const b = el("button", "cite-btn", part);
+      b.type = "button";
+      b.onclick = () => ctx.onCite(part.match(/S\d+/g) || [], b);
+      parent.appendChild(b);
+    } else parent.appendChild(document.createTextNode(part));
   });
 }
 
@@ -53,44 +60,116 @@ function cells(line) {
   return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
 }
 
-function renderMarkdown(text) {
+function renderMarkdown(text, ctx) {
   const root = el("div", "md");
   const lines = text.split("\n");
   let i = 0;
+  const isBullet = l => /^\s*[-*]\s+/.test(l);
+  const isNumber = l => /^\s*\d+[.)]\s+/.test(l);
+  const isBlock = l => !l.trim() || /^(#{1,4})\s+/.test(l) || /^\s*```/.test(l) || /^\s*\|/.test(l) || isBullet(l) || isNumber(l);
   while (i < lines.length) {
     const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      const buf = [];
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) { buf.push(lines[i]); i++; }
+      i++;
+      root.appendChild(el("pre", "codeblock", buf.join("\n")));
+      continue;
+    }
     const h = /^(#{1,4})\s+(.*)$/.exec(line);
-    if (h) { const e = el("h" + h[1].length); inline(e, h[2]); root.appendChild(e); i++; continue; }
+    if (h) { const e = el("h" + h[1].length); inline(e, h[2], ctx); root.appendChild(e); i++; continue; }
     if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
       const t = el("table");
       const hr = el("tr");
-      cells(line).forEach(c => { const th = el("th"); inline(th, c); hr.appendChild(th); });
+      cells(line).forEach(c => { const th = el("th"); inline(th, c, ctx); hr.appendChild(th); });
       t.appendChild(hr);
       i += 2;
       while (i < lines.length && /^\s*\|/.test(lines[i])) {
         const tr = el("tr");
-        cells(lines[i]).forEach(c => { const td = el("td"); inline(td, c); tr.appendChild(td); });
+        cells(lines[i]).forEach(c => { const td = el("td"); inline(td, c, ctx); tr.appendChild(td); });
         t.appendChild(tr);
         i++;
       }
       root.appendChild(t);
       continue;
     }
-    if (/^\s*[-*]\s+/.test(line)) {
-      const ul = el("ul");
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+    if (isBullet(line) || isNumber(line)) {
+      const test = isBullet(line) ? isBullet : isNumber;
+      const strip = isBullet(line) ? /^\s*[-*]\s+/ : /^\s*\d+[.)]\s+/;
+      const list = el(isBullet(line) ? "ul" : "ol");
+      while (i < lines.length && test(lines[i])) {
         const li = el("li");
-        inline(li, lines[i].replace(/^\s*[-*]\s+/, ""));
-        ul.appendChild(li);
+        inline(li, lines[i].replace(strip, ""), ctx);
+        list.appendChild(li);
         i++;
       }
-      root.appendChild(ul);
+      root.appendChild(list);
       continue;
     }
-    if (line.trim()) { const p = el("p"); inline(p, line.replace(/^>\s?/, "")); root.appendChild(p); }
+    if (line.trim()) {
+      const p = el("p");
+      let first = true;
+      while (i < lines.length && !isBlock(lines[i])) {
+        if (!first) p.appendChild(el("br"));
+        inline(p, lines[i].replace(/^>\s?/, ""), ctx);
+        first = false;
+        i++;
+      }
+      if (first) i++;
+      root.appendChild(p);
+      continue;
+    }
     i++;
   }
   return root;
+}
+
+// 返事の出典は、その返事の行に残した資料（pack.sources）で引く。最新のパックでは引かない。
+const citeOpen = {};   // seq → 開いている出典の印（15 秒の取り直しで消えないように覚える）
+
+function sourceLine(src, current) {
+  const box = el("div", "src");
+  box.appendChild(el("div", "", src.id + "　" + src.path + "（" + (src.title || "") + "）"));
+  box.appendChild(el("div", "who", "sha256 " + String(src.sha256 || "").slice(0, 8) + "　更新日 " + (src.updated || "不明") +
+    "　確認日 " + (src.verified || "なし")));
+  if (current && Object.prototype.hasOwnProperty.call(current, src.path)) {
+    const now = current[src.path];
+    if (now === null) box.appendChild(el("div", "warn", "今の資料は読めない"));
+    else if (now !== src.sha256) box.appendChild(el("div", "warn", "この返事のあとで資料が変わった（今の sha256 " + now.slice(0, 8) + "）"));
+  }
+  return box;
+}
+
+function fillCite(panel, sids, m, current) {
+  clear(panel);
+  sids.forEach(sid => {
+    const src = (m.sources || []).find(x => x.id === sid);
+    if (src) panel.appendChild(sourceLine(src, current));
+    else panel.appendChild(el("div", "warn", sid + "：この返事のパックに無い印"));
+  });
+}
+
+function renderMessage(m, current) {
+  const box = el("div", "msg");
+  box.appendChild(el("div", "who", m.speaker + (m.model ? "（" + m.model + "）" : "") + "  " + m.time));
+  const panel = el("div", "cite-panel");
+  if (m.model) {
+    box.appendChild(renderMarkdown(m.text, { onCite: (sids) => {
+      citeOpen[m.seq] = sids;
+      fillCite(panel, sids, m, current);
+    } }));
+  } else box.appendChild(el("pre", "", m.text));
+  if (citeOpen[m.seq]) fillCite(panel, citeOpen[m.seq], m, current);
+  box.appendChild(panel);
+  if (m.citations) box.appendChild(el("div", "who cite", "出典 " + m.citations + " 件" +
+    (m.unknown_sources && m.unknown_sources.length ? "（パックに無い印：" + m.unknown_sources.join("・") + "）" : "")));
+  if (m.sources && m.sources.length) {
+    const body = el("div");
+    m.sources.forEach(src => body.appendChild(sourceLine(src, current)));
+    box.appendChild(details("出典（この返事のときの資料 " + m.sources.length + " 件）", body));
+  }
+  return box;
 }
 
 async function renderProject() {
@@ -118,7 +197,10 @@ async function renderList() {
       const s = await get("/api/status");
       clear(detail);
       detail.appendChild(el("h2", "", "状態"));
-      detail.appendChild(block("ruka-core の HEAD", s.head));
+      detail.appendChild(block("起動中のコード（起動した時の HEAD）", s.running_commit));
+      detail.appendChild(block("今の HEAD", s.head));
+      if (s.running_commit && s.head && s.running_commit !== s.head)
+        detail.appendChild(el("p", "note warn", "起動中のコードと今の HEAD が違う。Console を起動し直す（console/README.md）"));
       const g = s.merge_gate;
       detail.appendChild(block("マージの関所（最後の行）",
         g ? g.time + "  終了コード " + g.exit_code + "  テスト " + g.tests + " 本" : ""));
@@ -188,14 +270,7 @@ async function renderDetail() {
         detail.appendChild(box);
       });
       if (d.summary) detail.appendChild(block("承認済みの要約（#" + d.summary.covers_from + "〜#" + d.summary.covers_until + "・" + d.summary.approved_by + "）", d.summary.text));
-      d.messages_list.forEach(m => {
-        const box = el("div", "msg");
-        box.appendChild(el("div", "who", m.speaker + (m.model ? "（" + m.model + "）" : "") + "  " + m.time));
-        box.appendChild(el("pre", "", m.text));
-        if (m.citations) box.appendChild(el("div", "who cite", "出典 " + m.citations + " 件" +
-          (m.unknown_sources && m.unknown_sources.length ? "（パックに無い印：" + m.unknown_sources.join("・") + "）" : "")));
-        detail.appendChild(box);
-      });
+      d.messages_list.forEach(m => detail.appendChild(renderMessage(m, d.current_sha256 || {})));
     } else {
       detail.appendChild(el("p", "note", "承認は Suzune で（この画面からはできません）"));
       detail.appendChild(block("問い", d.question));
@@ -216,56 +291,121 @@ async function renderDetail() {
 }
 
 // ---- 会話から話す ----
-let pending = null;   // {sid, key, text}：返事が来るまで同じキーで再送できる（二重にモデルを呼ばない）
+// 送信の待ち {sid, key, text, unknown?} は sessionStorage に入れる。画面を開き直しても同じキーを使い、
+// 開いたときに待ちがあれば、読むだけの照会（GET /api/chats/{sid}/say/{key}。モデルは呼ばない）で状態を確かめる。
+const PENDING_KEY = "ruka-console-pending";
+
+function loadPending() {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(PENDING_KEY));
+    return v && typeof v.sid === "string" && typeof v.key === "string" && typeof v.text === "string" ? v : null;
+  } catch (e) { return null; }
+}
+
+function savePending() {
+  try {
+    if (pending) sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+    else sessionStorage.removeItem(PENDING_KEY);
+  } catch (e) { /* 保存できなくても送信は止めない */ }
+}
+
+let pending = loadPending();
 let busy = false;
+let inquired = false;   // 開き直したあとの照会は 1 回だけ（自動で繰り返さない）
 
 function updateCompose() {
   document.getElementById("compose").hidden = !(view === "chats" && current);
+  showUnknown();
+  if (view === "chats" && current && pending && pending.sid === current && !inquired) {
+    inquired = true;
+    const box = document.getElementById("say-text");
+    if (!box.value) box.value = pending.text;
+    inquire();
+  }
 }
 
 function sayStatus(t) { document.getElementById("say-status").textContent = t; }
+
+// 成否が「不明」のあいだ残る表示。自動では消えない・自動では再送しない
+function showUnknown() {
+  const bar = document.getElementById("say-unknown");
+  const on = view === "chats" && current && pending && pending.unknown && pending.sid === current;
+  bar.hidden = !on;
+  document.getElementById("say-unknown-text").textContent = on
+    ? "モデルを呼んだかどうか分からない（キー " + pending.key + "）。会話の記録を確かめてから、必要なら送り直す" : "";
+}
+
+async function handleResult(p, r, j, fromInquiry) {
+  const box = document.getElementById("say-text");
+  if (r.status === 202) {
+    sayStatus("処理中。少し待ってから「記録を確かめた」か送信を押すと、同じキーで確かめる（二重には送らない）");
+  } else if (j.status === "完了") {
+    if (box.value.trim() === p.text) box.value = "";
+    pending = null;
+    savePending();
+    sayStatus("返事が来た");
+    await renderDetail();
+  } else if (j.status === "不明") {
+    p.unknown = true;   // 自動では再送しない・キーも替えない。人が記録を確かめて押したときに新しいキー
+    savePending();
+    sayStatus(j.message || "モデルを呼んだかどうか分からない。");
+  } else if (j.status === "失敗") {
+    pending = null;   // モデルは呼んでいない。直して押せば新しいキーで送る
+    savePending();
+    sayStatus("送らなかった。" + (j.message || "") + "（直して押すと新しいキーで送る）");
+  } else if (fromInquiry && r.status === 404) {
+    sayStatus("この送信は受け付けられていない（モデルは呼ばれていない）。同じ内容で押すと、同じキーで送る");
+  } else {
+    sayStatus((fromInquiry ? "照会できなかった（" : "送れなかった（") + r.status + (j.detail ? "：" + j.detail : "") +
+      "）。同じ内容でもう一度押すと、同じキーで確かめる");
+  }
+  showUnknown();
+}
+
+async function inquire() {
+  const p = pending;
+  if (!p || busy) return;
+  busy = true;
+  sayStatus("記録を照会中…");
+  try {
+    const r = await fetch("/api/chats/" + encodeURIComponent(p.sid) + "/say/" + encodeURIComponent(p.key), { cache: "no-store" });
+    let j = {};
+    try { j = await r.json(); } catch (e) { j = {}; }
+    if (pending === p) await handleResult(p, r, j, true);
+  } catch (e) {
+    sayStatus("通信できなかった。もう一度「記録を確かめた」を押す");
+  } finally {
+    busy = false;
+  }
+}
 
 async function sendSay() {
   const box = document.getElementById("say-text");
   const btn = document.getElementById("say-send");
   const text = box.value.trim();
   if (busy || !text || !current) return;
-  if (pending && pending.unknown && pending.sid === current && pending.text === text) {
-    // 成否が「不明」だった送信を、人が確かめたうえで送り直すときだけ新しいキーにする（自動では替えない）
-    if (!confirm("モデルを呼んだかどうか分からなかった。会話の記録を確かめましたか？ 新しいキーで送り直します。")) return;
+  if (pending && pending.unknown) {
+    // 成否が「不明」だった送信のあとは、人が確かめたうえで送るときだけ新しいキーにする（自動では替えない）
+    if (!confirm("モデルを呼んだかどうか分からなかった。会話の記録を確かめましたか？ 新しいキーで送ります。")) return;
     pending = null;
   }
   if (!pending || pending.sid !== current || pending.text !== text)
     pending = { sid: current, key: crypto.randomUUID(), text: text };
+  savePending();
+  const p = pending;
   busy = true;
   btn.disabled = true;
+  showUnknown();
   sayStatus("送信中…");
   try {
-    const r = await fetch("/api/chats/" + encodeURIComponent(pending.sid) + "/say", {
+    const r = await fetch("/api/chats/" + encodeURIComponent(p.sid) + "/say", {
       method: "POST", cache: "no-store",
       headers: { "Content-Type": "application/json", "X-Ruka-Console": "1" },
-      body: JSON.stringify({ text: pending.text, key: pending.key }),
+      body: JSON.stringify({ text: p.text, key: p.key }),
     });
     let j = {};
     try { j = await r.json(); } catch (e) { j = {}; }
-    if (r.status === 202) {
-      sayStatus("処理中。少し待ってからもう一度押すと、同じキーで確かめる（二重には送らない）");
-    } else if (j.status === "完了") {
-      box.value = "";
-      pending = null;
-      sayStatus("返事が来た");
-      await renderDetail();
-    } else if (j.status === "不明" || j.status === "失敗") {
-      if (j.status === "不明") {
-        pending.unknown = true;   // 自動では再送しない・キーも替えない。人が記録を確かめて押したときに新しいキー
-        sayStatus((j.message || "モデルを呼んだかどうか分からない。") + "（会話の記録を確かめてから、送り直すなら押す）");
-      } else {
-        pending = null;   // モデルは呼んでいない。直して押せば新しいキーで送る
-        sayStatus("送らなかった。" + (j.message || "") + "（直して押すと新しいキーで送る）");
-      }
-    } else {
-      sayStatus("送れなかった（" + r.status + (j.detail ? "：" + j.detail : "") + "）。同じ内容でもう一度押すと、同じキーで再送する");
-    }
+    await handleResult(p, r, j, false);
   } catch (e) {
     sayStatus("通信できなかった。同じ内容でもう一度押すと、同じキーで再送する");
   } finally {
@@ -273,6 +413,8 @@ async function sendSay() {
     btn.disabled = false;
   }
 }
+
+document.getElementById("say-recheck").onclick = inquire;
 
 document.getElementById("say-send").onclick = sendSay;
 

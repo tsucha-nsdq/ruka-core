@@ -223,7 +223,7 @@ def _say(session_id: str, text: str, target: str | None, send: bool, allow_drop:
     pack = None
     if proj:
         try:
-            pack = project.build_pack(Path(info["hub"]))
+            pack = project.build_pack(Path(info["hub"]), source_ids=info.get("source_ids"))
         except project.ProjectPackError as e:
             raise ChatError(str(e), "pack_limit")
         hits = context.scan_secrets(pack["text"])
@@ -290,8 +290,12 @@ def _ask_and_record(session_id, info, text, name, tgt, policy, system, user, ctx
                 f.write(json.dumps({"time": r["time"], "seq": r["seq"], **p, "status": "案（未決定）"},
                                    ensure_ascii=False) + "\n")
         os.chmod(pp, 0o600)
-    if name != info["target"]:
-        info["target"] = name
+    changed = name != info["target"]
+    info["target"] = name
+    if pack and pack["source_ids"] != info.get("source_ids"):   # 出典の番号は会話の中で固定（足すだけ・変えない）
+        info["source_ids"] = pack["source_ids"]
+        changed = True
+    if changed:
         _write_json(session_dir(session_id) / "session.json", info)
     _render(session_id, info, all_msgs + [u, r])
     return r

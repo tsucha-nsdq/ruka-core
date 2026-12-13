@@ -378,3 +378,65 @@ class CouncilHeadingPrefixTest(unittest.TestCase):
         pack = project.build_pack(hub)
         self.assertTrue(any(s["path"].startswith("notes/council/") for s in pack["sources"]))
         self.assertIn("結論そのもの", pack["text"])
+
+
+class SourceIdTest(HubMixin, NoOutsideTestCase):
+    """出典の番号は会話の中で固定（資料が増えても、前の資料の番号は変わらない）。"""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.dict(os.environ, {"RUKA_CHAT_STATE": str(self.tmp / "state")})
+        p.start()
+        self.addCleanup(p.stop)
+        self.hub = self.make_hub()
+
+    def test_ids_stable_when_pack_grows(self):
+        small = project.build_pack(self.hub, now=NOW, max_chars=min_limit(self.hub))
+        ids1 = small["source_ids"]
+        self.assertEqual([s["id"] for s in small["sources"]], ["S1", "S2"])
+        full = project.build_pack(self.hub, now=NOW, source_ids=ids1)
+        by_path = {s["path"]: s["id"] for s in full["sources"]}
+        for path, sid in ids1.items():
+            self.assertEqual(by_path[path], sid)                    # 前に出た資料の番号は変わらない
+        self.assertEqual(sorted(by_path.values()), ["S1", "S2", "S3", "S4"])
+        self.assertEqual(full["source_ids"], by_path)
+        plain = project.build_pack(self.hub, now=NOW)               # 渡さなければ今まで通り（出た順に S1…）
+        self.assertEqual(plain["source_ids"], {s["path"]: s["id"] for s in plain["sources"]})
+
+    def test_chat_keeps_ids_and_old_reply_points_to_old_version(self):
+        real = project.build_pack
+        limit = min_limit(self.hub)
+        calls = {"n": 0}
+
+        def build(hub, **kw):
+            calls["n"] += 1
+            return real(hub, now=NOW, **({"max_chars": limit} if calls["n"] == 1 else {}), **kw)
+        with mock.patch.object(chat.project, "build_pack", build), \
+                mock.patch.object(adapters.MockAdapter, "ask",
+                                  lambda s, sy, u: adapters.Reply("答え［出典 S1］", "mock-ruka", usage_note="モック")):
+            chat.new_session("c1", project="ruka-core", hub=self.hub)
+            chat.say("c1", "q1")
+            ids1 = dict(chat.load_session("c1")["source_ids"])
+            self.assertEqual(sorted(ids1.values()), ["S1", "S2"])
+            ov = self.hub / "docs/00_overview/現在地と計画.md"
+            ov.write_text(ov.read_text(encoding="utf-8") + "\n追記。\n", encoding="utf-8")   # 資料を変える
+            chat.say("c1", "q2")
+        ids2 = chat.load_session("c1")["source_ids"]
+        for path, sid in ids1.items():
+            self.assertEqual(ids2[path], sid)
+        self.assertEqual(len(ids2), 4)
+        rows = [m for m in chat.read_messages("c1") if m["speaker"] == "るか"]
+        s1_old = next(s for s in rows[0]["pack"]["sources"] if s["id"] == "S1")
+        s1_new = next(s for s in rows[1]["pack"]["sources"] if s["id"] == "S1")
+        self.assertEqual(s1_old["path"], s1_new["path"])
+        self.assertNotEqual(s1_old["sha256"], s1_new["sha256"])      # 過去の返事は当時の版の sha を指したまま
+        self.assertNotIn("source_ids", rows[0]["pack"])
+
+
+class MockUnknownTest(NoOutsideTestCase):
+    def test_mock_unknown_fails_after_reply_and_records_nothing(self):
+        with mock.patch.dict(os.environ, {"RUKA_CHAT_STATE": str(self.tmp / "state")}):
+            chat.new_session("u1", target="mock-unknown")
+            with self.assertRaises(chat.ChatAfterCallError):
+                chat.say("u1", "やあ")
+            self.assertEqual(chat.read_messages("u1"), [])

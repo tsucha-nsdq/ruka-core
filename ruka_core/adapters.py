@@ -106,6 +106,8 @@ class MockAdapter:
             text = f"承知いたしました。私が対応いたします。「{head}」の件ですね。少々お待ちください。"
         else:
             text = f"つーちゃ、あーしだよ。これはモックの返事だから中身は無いよ。聞かれたのは「{head}」だね。"
+        if self.style == "fail_after_call":                     # 返事を作ったあとで失敗する（成否「不明」を起こす用。外には出ない）
+            raise RuntimeError("モック：返事を作ったあとの失敗")
         return Reply(text, self.model, usage_note="モック")
 
 

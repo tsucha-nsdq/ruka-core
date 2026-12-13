@@ -1,4 +1,5 @@
 """Ruka Console。127.0.0.1 だけで待つ薄い Gateway。GET・HEAD と、書き込みの口は POST /api/chats/{sid}/say の 1 つだけ（段 C）。
+（GET /api/chats/{sid}/say/{key} は台帳を読むだけの照会。モデルは呼ばない・書かない）
 
 正本は ruka-chat・ruka-council の既存のフォルダ。ここは台帳も写しも持たず、許可リストにある分だけ読んで返す。
 """
@@ -133,6 +134,30 @@ def _sources(m: dict) -> list:
     return [x for x in src if isinstance(x, dict)] if isinstance(src, list) else []
 
 
+SRC_KEYS = ("id", "path", "title", "updated", "verified", "sha256")
+
+
+def _msg_sources(m: dict) -> list:
+    """その返事の行に残した資料（当時の道・版）。画面で出典を引くのはここだけ（最新のパックでは引かない）。"""
+    return [{k: x.get(k) for k in SRC_KEYS if isinstance(x.get(k), str)} for x in _sources(m)
+            if isinstance(x.get("id"), str) and isinstance(x.get("path"), str)]
+
+
+def _current_sha(info: dict, paths: set) -> dict:
+    """今の資料の sha256 を道ごとに（読むだけ。ruka-share の許可の検査つき）。読めない道は None。"""
+    hub = info.get("hub")
+    out = {}
+    if not isinstance(hub, str):
+        return out
+    for rel in sorted(paths):
+        try:
+            raw, _, _ = rproject._read_source(Path(hub), rel)
+        except Exception:                                    # noqa: BLE001  検査・読み込みで落ちる道は「読めない」
+            raw = None
+        out[rel] = hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw is not None else None
+    return out
+
+
 def _cite_info(check) -> dict:
     """answer_check から画面に出す数（出典の印の数・パックに無い印）。形が違えば 0。正確さの判定には使わない。"""
     if not isinstance(check, dict):
@@ -191,8 +216,9 @@ def chat_detail(sid: str):
             "proposals": _proposals(chat.session_dir(sid) / "proposals.jsonl"),
             "messages_list": [{"seq": m.get("seq"), "speaker": m.get("speaker"), "model": m.get("model", ""),
                                "time": m.get("time"), "text": m.get("text", ""),
-                               **_cite_info(m.get("answer_check"))}
+                               "sources": _msg_sources(m), **_cite_info(m.get("answer_check"))}
                               for m in talk],
+            "current_sha256": _current_sha(info, {x["path"] for m in talk for x in _msg_sources(m)}),
             "summary": ({"text": summ.get("text", ""), "covers_from": summ.get("covers_from"),
                          "covers_until": summ.get("covers_until"), "approved_by": summ.get("approved_by"),
                          "approved_at": summ.get("approved_at")} if summ else None),
@@ -280,6 +306,9 @@ def _git(*args: str) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+RUNNING_COMMIT = _git("rev-parse", "HEAD")      # 起動した時の HEAD（コードを変えたら起動し直す。console/README.md）
+
+
 @app.get("/api/status")
 def status():
     policy = context.load_policy()
@@ -295,7 +324,7 @@ def status():
             gate = {"time": c[0], "exit_code": c[4], "tests": c[5]}
     except (OSError, IndexError, ValueError):
         pass
-    return {"targets": targets, "head": _git("rev-parse", "HEAD"), "merge_gate": gate}
+    return {"targets": targets, "head": _git("rev-parse", "HEAD"), "running_commit": RUNNING_COMMIT, "merge_gate": gate}
 
 
 # ---- 段 C：Console から話す（書き込みの道は、これ 1 つだけ） ----
@@ -433,6 +462,37 @@ async def say(sid: str, request: Request):
     if isinstance(body, dict) and "target" in body:                                      # 送り先は会話の session.json のものだけ（差し替えを受け付けない）
         raise HTTPException(400, "target は受け付けない")
     return await run_in_threadpool(_say_once, sid, text, key)
+
+
+@app.get("/api/chats/{sid}/say/{key}")
+def say_status(sid: str, key: str):
+    """送信の状態の照会。台帳を読むだけ（モデルは呼ばない・何も書かない）。"""
+    check_id("chats", sid)
+    if not KEY_RE.fullmatch(key):
+        raise HTTPException(400, "key の形が違う")
+    try:
+        chat.load_session(sid)
+    except (chat.ChatError, OSError, ValueError):
+        raise HTTPException(404)
+    try:
+        fd = os.open(_keys_path(sid), os.O_RDONLY)
+    except OSError:
+        return JSONResponse({"status": "なし", "message": "この送信は受け付けられていない"}, status_code=404)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        try:
+            rows = _key_rows(fd)
+        except LedgerBroken:
+            return JSONResponse({"status": "失敗", "message": LEDGER_BROKEN_MSG}, status_code=503)
+    finally:
+        os.close(fd)
+    mine = [r for r in rows if r.get("key") == key]
+    if not mine:
+        return JSONResponse({"status": "なし", "message": "この送信は受け付けられていない"}, status_code=404)
+    last = mine[-1]
+    if last.get("status") == "受付" and time.time() - float(last.get("time") or 0) > PENDING_SECONDS:
+        last = {**last, "status": "不明"}                    # 照会では台帳に書かない（POST のときに書く）
+    return _result(sid, last)
 
 
 def _say_once(sid: str, text: str, key: str):

@@ -109,11 +109,14 @@ def _dates_of(fm: dict, real: Path, today: dt.date | None = None) -> tuple:
             mtime.strftime("%Y-%m-%dT%H:%M:%S"))
 
 
-def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS) -> dict:
+def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS, source_ids: dict | None = None) -> dict:
     """入れる順：①現在地と計画（全文）③の最新 1 つ（必須）→ ②決定事項（新しい節から）→ ③Council の結論（新しいファイル順）
     → ④未解決事項（最新の 2 節）。上限に入りきらなくなったら、以降を全部落とす（落とす順は ④ → ③の古いもの → ②）。
-    必須（①と③の最新 1 つ）だけで max_chars を超えるときは、切り詰めずに ProjectPackError（送らない）。"""
+    必須（①と③の最新 1 つ）だけで max_chars を超えるときは、切り詰めずに ProjectPackError（送らない）。
+    出典の番号は source_ids（資料の道 → "Sn"。会話の中で固定）を使い、初めて出た資料に次の番号を振る。
+    返す pack["source_ids"] は、足したあとの全体（呼んだ側が会話に保存する）。"""
     hub = Path(hub)
+    ids = dict(source_ids or {})
     now = now or dt.datetime.now()
     withheld: list = []
 
@@ -197,7 +200,9 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS) -> di
             dropped.append(f"{d['title']}#{label}" if label else d["title"])
     sources, parts = [], []
     for d in [x for x in [ov, dec, *cons, opn] if x and x["path"] in keep]:
-        sid = f"S{len(sources) + 1}"
+        if d["path"] not in ids:
+            ids[d["path"]] = f"S{len(ids) + 1}"
+        sid = ids[d["path"]]
         src = {"id": sid, "path": d["path"], "title": d["title"], "updated": d["updated"],
                "verified": d["verified"], "mtime": d["mtime"], "sha256": d["sha256"]}
         if d.get("verified_commit"):
@@ -211,7 +216,7 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS) -> di
     if ovs and ovs["verified"]:
         stale = (now.date() - dt.date.fromisoformat(ovs["verified"])).days > STALE_DAYS
     return {"text": "\n\n".join(parts), "sources": sources, "withheld": withheld, "dropped": dropped,
-            "stale": stale, "built_at": now.strftime("%Y-%m-%dT%H:%M:%S")}
+            "stale": stale, "built_at": now.strftime("%Y-%m-%dT%H:%M:%S"), "source_ids": ids}
 
 
 # ---- 答えの見張り・変更案 ----
