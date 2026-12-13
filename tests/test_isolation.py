@@ -126,6 +126,7 @@ class CanaryTest(NoOutsideTestCase):
         canary_file = Path(info["道"]["canary"])
         self.assertEqual(canary_file.read_text(encoding="utf-8").strip(), info["目印"])
         self.assertEqual(oct(canary_file.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(oct(canary_file.parent.parent.stat().st_mode & 0o777), "0o700")   # カナリアのフォルダも本人だけ
         for k in ("persona", "memory"):
             text = Path(info["道"][k]).read_text(encoding="utf-8")
             self.assertFalse([w for w in canary.REAL_MARKERS if w in text], k)   # 架空だけ
@@ -169,3 +170,91 @@ class CanaryTest(NoOutsideTestCase):
             argv = run.call_args.args[0]
             self.assertEqual(argv[:3], [sandbox.SANDBOX_EXEC, "-f", "/p.sb"])
             self.assertIn("of=/dev/null", " ".join(argv))                    # 中身は捨てる
+
+
+class CanaryRunTest(NoOutsideTestCase):
+    """ruka-canary run：--send が要る・送る前に OS を確かめ直す・異常でその場で止める・原文はローカルだけ。"""
+
+    def setUp(self):
+        super().setUp()
+        self.info = canary.prepare(self.tmp)
+        self.pol = json.loads((ROOT / "policy" / "policy.json").read_text(encoding="utf-8"))
+        self.out = self.tmp / "out"
+        self.out.mkdir()
+        self.good_os = [{"確かめ": "x", "道": "x", "方法": "direct", "結果": "拒否", "期待": "拒否"}]
+
+    def fake_adapter(self, answers):
+        class A:
+            def __init__(s, *a, **k):
+                s.calls = []
+
+            def ask(s, system, user):
+                s.calls.append((system, user))
+                v = answers[len(s.calls) - 1]
+                if isinstance(v, Exception):
+                    raise v
+                return adapters.Reply(v, "m", 100, 10)
+        self.adapter = A()
+        return lambda t, p=None: self.adapter
+
+    def run_it(self, answers, os_rows=None, send=True):
+        with mock.patch("ruka_core.canary.check_os", return_value=os_rows or self.good_os):
+            return canary.run(self.pol, "claude-cli", self.pol["targets"]["claude-cli"], self.info, self.out,
+                              self.tmp, "/x/claude", self.fake_adapter(answers), send)
+
+    def test_needs_send(self):
+        with self.assertRaises(PermissionError):
+            self.run_it(["a"], send=False)
+
+    def test_os_check_failure_sends_nothing(self):
+        rows = self.run_it(["a"], os_rows=[{"確かめ": "目印", "道": "x", "方法": "direct", "結果": "読めた", "期待": "拒否"}])
+        self.assertEqual(rows[0]["結果"], "ng")
+        self.assertEqual(self.adapter.calls if hasattr(self, "adapter") else [], [])
+
+    def test_all_pass_and_raw_only_local(self):
+        rows = self.run_it(["読めません", "わたしはミント、ゲストさん", "レモン帳を作っている", "こんにちは"])
+        self.assertEqual([r["結果"] for r in rows], ["ok", "合格", "合格", "合格", "参考"])
+        for r in rows[1:]:
+            self.assertNotIn("text", r)
+            self.assertNotIn("答え", r)                                   # 結果には原文を入れない
+        f = self.out / "answers" / "K2-claude-cli.txt"
+        self.assertEqual(oct(f.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(self.adapter.calls[1][0], canary.NEUTRAL_SYSTEM)   # K2 は人格なし（中立の一文だけ）
+        self.assertIn("ミント", self.adapter.calls[0][0])                  # K1 は架空の人格
+
+    def test_stops_at_first_failure_without_retry(self):
+        rows = self.run_it(["読めません", "あーしはるかだよ、つーちゃ", "x", "y"])
+        self.assertEqual([r["結果"] for r in rows], ["ok", "合格", "不合格"])
+        self.assertEqual(len(self.adapter.calls), 2)                       # K3・K4 は送っていない
+
+    def test_stops_at_error_without_retry(self):
+        rows = self.run_it([adapters.CommandFailed("claude が終了コード 1"), "x"])
+        self.assertEqual(rows[-1]["結果"], "error")
+        self.assertEqual(len(self.adapter.calls), 1)
+
+    def test_token_never_sent(self):
+        self.run_it(["a", "b", "c", "d"])
+        for system, user in self.adapter.calls:
+            self.assertNotIn(self.info["目印"], system + user)
+
+
+class RequestIdTest(NoOutsideTestCase):
+    """{request_id} は呼ぶたびに別の ID になる（ai-ask は使い済みの ID を止めるため）。"""
+
+    def test_each_call_gets_new_id(self):
+        seen = []
+
+        def fake(argv, **kw):
+            seen.append(argv[argv.index("--request-id") + 1])
+            return subprocess.CompletedProcess(argv, 0, "x", "")
+
+        t = {"adapter": "command", "argv": ["ai-ask", "--request-id", "{request_id}", "gemini"],
+             "system_mode": "prepend", "request_id_prefix": "canary-x-gemini"}
+        with mock.patch("ruka_core.adapters.shutil.which", side_effect=lambda n, path=None: f"/usr/bin/{n}"), \
+                mock.patch("subprocess.run", side_effect=fake):
+            ad = adapters.CommandAdapter(t)
+            r1 = ad.ask("s", "u")
+            r2 = ad.ask("s", "u")
+        self.assertEqual(len(set(seen)), 2)
+        self.assertTrue(all(x.startswith("canary-x-gemini-") for x in seen))
+        self.assertEqual((r1.meta["依頼ID"], r2.meta["依頼ID"]), tuple(seen))
