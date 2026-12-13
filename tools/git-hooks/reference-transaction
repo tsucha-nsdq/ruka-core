@@ -7,6 +7,7 @@ log="$gd/merge-gate.tsv"
 zero=0000000000000000000000000000000000000000
 while read -r old new ref; do
   [ "$ref" = "refs/heads/main" ] || continue
+  [ "$old" = "$new" ] && continue                 # 動かない（取り消し・同じ場所への書き直し）は通す
   [ "$new" = "$zero" ] && { echo "merge-gate: main は消さない" >&2; exit 1; }
   tree=$(git rev-parse "$new^{tree}" 2>/dev/null) || { echo "merge-gate: 新しい main を読めない" >&2; exit 1; }
   if [ -f "$log" ] && awk -F'\t' -v t="$tree" '$4 == t && $5 == "0" { found = 1 } END { exit !found }' "$log"; then
