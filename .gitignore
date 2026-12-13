@@ -8,3 +8,4 @@ var/
 *.tsv
 *.log
 *.lock
+.venv-console/
