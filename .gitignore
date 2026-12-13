@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+var/
+.DS_Store
+# 記録・秘密のファイルを入れない（評価の記録は ~/.local/state/ruka-eval に置く）
+.env
+.env.*
+*.tsv
+*.log
+*.lock

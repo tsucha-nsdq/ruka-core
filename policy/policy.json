@@ -1,0 +1,92 @@
+{
+  "_説明": "送り先の格（T0〜T3）と、実行環境（頭）の一覧。enabled は「つーちゃが承認した」の印。false のものは ruka-eval が呼ばない。",
+
+  "default_sensitivity": "S2",
+  "_trusted_memory の説明": "外から --memory で渡す記憶の機密度は、ファイル自身の申告を信じない。ここ（絶対パス → S0〜S3）に書いたものだけ信じる。書いていなければ S2。追加はつーちゃの承認",
+  "trusted_memory": {},
+  "tiers": {
+    "T0": {"label": "手元（外に出ない）", "max_sensitivity": "S3"},
+    "T1": {"label": "契約で学習に使わないと確かめた送り先", "max_sensitivity": "S1"},
+    "T2": {"label": "設定で学習をオフにしている送り先", "max_sensitivity": "S1"},
+    "T3": {"label": "学習に使われうる送り先", "max_sensitivity": "S0"}
+  },
+
+  "common_suffix": "",
+  "usd_jpy": 150,
+  "prices_usd_per_mtok": {
+    "gemini-4-hydrogen": [1.5, 7.5],
+    "gemini-4-carbon": [4, 20]
+  },
+
+  "targets": {
+    "mock": {
+      "label": "モック（るかっぽい決まった返事）",
+      "adapter": "mock", "mock_style": "ruka",
+      "route": "mock", "harness": "none", "vendor": "none", "model": "mock-ruka",
+      "tier": "T2", "system_mode": "system", "inner_prompt": false, "cost_basis": "なし",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "enabled": true
+    },
+    "mock-keigo": {
+      "label": "モック（敬語で答える悪い例）",
+      "adapter": "mock", "mock_style": "keigo",
+      "route": "mock", "harness": "none", "vendor": "none", "model": "mock-keigo",
+      "tier": "T2", "system_mode": "system", "inner_prompt": false, "cost_basis": "なし",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "enabled": true
+    },
+
+    "ollama-qwen3": {
+      "label": "手元の小さいモデル（Ollama）",
+      "adapter": "ollama", "url": "http://127.0.0.1:11434/api/chat",
+      "route": "local", "harness": "ollama", "vendor": "local", "model": "qwen3:8b", "model_id": "500a1f067a9f",
+      "options": {"num_ctx": 8192, "seed": 20261213, "num_predict": 512, "repeat_penalty": 1.1},
+      "log_path": "/opt/homebrew/var/log/ollama.log",
+      "tier": "T0", "system_mode": "system", "inner_prompt": false, "cost_basis": "手元",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "enabled": false, "verified": true,
+      "承認": "2026-12-13 つーちゃ：A 組の D2・M3・A1 の 3 問だけ。共通人格はこの試験だけ承認。外部通信は見張りながら。2 回目（同日）：num_predict 512 を足して D2 だけ再実行、終わったら無効化。3 回目（同日・最終）：repeat_penalty 1.1 を足して D2 だけ 1 回、終わったら無効化。改善しなくても追加の調整はしない",
+      "確かめたこと": "Ollama 0.40.18／qwen3:8b（ID 500a1f067a9f、Q4_K_M、Apache-2.0）／thinking の levels に false がある／127.0.0.1:11434 だけで待つ／推論は --offline の llama-server",
+      "承認待ち": "2026-12-13 の最終追加試験（D2・repeat_penalty 1.1）で承認の範囲を使い切った（無効化）。Qwen3 8B のパラメータの調整はここで終わり。次の実モデルの評価は改めて承認"
+    },
+    "claude-cli": {
+      "label": "作業のるかの今の形（CLI・定額）",
+      "adapter": "command",
+      "argv": ["claude", "-p", "--system-prompt-file", "{system_file}"],
+      "route": "cli", "harness": "claude-code", "vendor": "anthropic", "model": "(CLI の既定)",
+      "tier": "T2", "system_mode": "system", "inner_prompt": true, "cost_basis": "定額",
+      "class": {"work": "primary", "voice": "experimental"},
+      "class_basis": "今の実態の追認（評価の前）",
+      "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "承認待ち": "実行の承認。オプションの名前と、道具を使わせない指定は公式の資料で確かめてから。格 T2 は仮（学習の設定をつーちゃが確かめるまで）"
+    },
+    "gpt-cli": {
+      "label": "GPT（ai-ask 経由・Codex CLI・定額）",
+      "adapter": "command", "argv": ["ai-ask", "gpt"], "usage_from": "ai-ask", "usage_who": "gpt",
+      "route": "cli", "harness": "ai-ask+codex", "vendor": "openai", "model": "(ai-ask の既定)",
+      "tier": "T2", "system_mode": "prepend", "inner_prompt": true, "cost_basis": "定額",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "承認待ち": "実モデルへの送信の承認。ai-ask は質問の最後に一文を足すので、公平にするなら common_suffix に同じ一文を入れて全員に足す"
+    },
+    "gemini-api": {
+      "label": "Gemini（ai-ask 経由・有料 API）",
+      "adapter": "command", "argv": ["ai-ask", "gemini"], "usage_from": "ai-ask", "usage_who": "gemini",
+      "route": "api", "harness": "ai-ask+llm", "vendor": "google", "model": "(ai-ask の既定)",
+      "tier": "T1", "system_mode": "prepend", "inner_prompt": false, "cost_basis": "従量",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "承認待ち": "実モデルへの送信と課金（数十円）の承認。月の上限は ai-ask の決まりがそのまま効く"
+    },
+    "claude-api": {
+      "label": "声のるかの今の形（API・従量）",
+      "adapter": "unimplemented",
+      "route": "api", "harness": "anthropic-api", "vendor": "anthropic", "model": "(未定)",
+      "tier": "T1", "system_mode": "system", "inner_prompt": false, "cost_basis": "従量",
+      "class": {"work": "experimental", "voice": "primary"},
+      "class_basis": "今の実態の追認（評価の前）",
+      "enabled": false, "verified": false,
+      "承認待ち": "口はまだ作っていない。鍵の渡し方（秘密の置き場の決まり）と課金の承認が先"
+    }
+  }
+}
