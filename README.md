@@ -61,3 +61,19 @@ bin/ruka-eval unblind <blind のフォルダ> --by つーちゃ  # 書き込ん�
 
 1 行 1 回答の記録に、モデルの ID・実行環境の版・生成の設定・終わり方・**文脈の状態**（タイムアウト／出力上限到達／文脈超過の疑い＝トークン数からの推定／実際の切り捨て＝Ollama のログに証拠があるときだけ／切り捨てなし（ログで確認）／切り捨ては不明）と、その根拠・試行 ID・入力と出力の文字数（トークンとは別の列。トークンが分からなければ空のまま）・使用量のメモ（ai-ask の記録をどう読んだか）・**呼び方（cli／api／local／mock）**・道具立て・人格の渡し方（system／prepend）・CLI の中の指示のあり・なし・区分（primary／fallback／experimental、役ごと）・送り先の格・秒・トークン（報告か見積もりか）・費用の形（定額／従量／手元）を残す。
 表（report）は呼び方ごとに分ける。CLI 経由と API 経由を同じ表で比べない。
+
+## ruka-chat（会話を続けながら、モデルを手で替える。モックだけ）
+
+```
+bin/ruka-chat new <session_id> [--role work|voice] [--target mock] [--tier T2]
+bin/ruka-chat say <session_id> "text" [--target NAME] [--send]
+bin/ruka-chat switch <session_id> NAME
+bin/ruka-chat show <session_id>
+```
+
+- 置き場は `~/.local/state/ruka-chat/<session_id>/`（`RUKA_CHAT_STATE` で変えられる。フォルダ 0700・ファイル 0600。session_id は run_id と同じ決まりで、使い済みなら止める）
+- `session.json`：会話の情報（役・格・記憶パック・人格の sha256・文脈の上限・いまの送り先）
+- `messages.jsonl`：**正本**。1 行 1 発言で `seq`・`time`・`speaker`（つーちゃ／るか）・`target`・`model`・`route`・`in_tokens`・`out_tokens`・`context_sha`・`chars`・`text`（るかの行は切り捨てた件数 `dropped` も）
+- `transcript.md`：人が読む用。`messages.jsonl` から毎回作り直す（読み戻さない）
+- 送る前に `check_send`（本物は承認が無いと拒否）→ 共通人格の組み立て（記憶は作り物の評価パックだけ。本物の記憶を入れる口は無い）→ 文脈の上限（古い発言から外す。`messages.jsonl` は削らない。今回の発言だけで超えるなら拒否）→ 秘密の検査（当たれば送らず、記録もしない）の順
+- 自動でモデルは替えない。履歴は `messages.jsonl` から取るので、`switch` や `say --target` で替えたあともそのまま続く
