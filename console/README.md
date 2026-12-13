@@ -1,6 +1,6 @@
 # Ruka Console（第 1 段・見るだけ）
 
-ruka-chat の会話と ruka-council の議事録を、ブラウザで見るだけの薄い画面。**書き込みの口は無い**（GET・HEAD だけ）。
+ruka-chat の会話と ruka-council の議事録を、ブラウザで見る薄い画面。**書き込みの口は `POST /api/chats/{sid}/say` の 1 つだけ**（ほかは GET・HEAD）。say は利用者の名前のヘッダー・Origin（`RUKA_CONSOLE_ORIGIN`、無ければ Host と同じ源）・`X-Ruka-Console: 1` が要り、許可リストにあって `project` のある会話だけ。端末が作る一意の `key` で二重送信を防ぐ（同じキー・同じ本文は前の結果を返す／違う本文は 409／処理中は 202／10 分を超えた受付は「不明」で自動再試行しない）。
 本人承認は Suzune だけ。ここに承認の口は作らない。ruka-core 本体は標準ライブラリだけのまま、FastAPI は `console/` の中だけ。
 
 - 127.0.0.1 だけで待つ。外への公開（`tailscale serve`）・常駐（LaunchAgent）はこの段では入れていない
@@ -26,7 +26,7 @@ RUKA_CONSOLE_OWNER=<tailscale のログイン名> .venv-console/bin/uvicorn cons
 
 id は `[A-Za-z0-9_-]{1,64}` だけ。
 
-## API（GET のみ）
+## API（say 以外は GET のみ）
 
 `/api/chats`・`/api/chats/{id}`・`/api/project`（`RUKA_CONSOLE_HUB` のハブの「現在地と計画」。ruka-share の検査に当たれば表示しない）・`/api/council`・`/api/council/{id}`・`/api/status`・`/healthz`
 
