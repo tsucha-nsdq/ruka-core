@@ -34,7 +34,7 @@ rc=$?
 ran=$(grep -E '^Ran [0-9]+ tests' "$out" | awk '{print $2}')
 printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$target" "$(git rev-parse HEAD)" "$tree" "$rc" "${ran:-?}" >> "$log"
 if [ "$rc" -ne 0 ] || [ -z "$ran" ]; then
-  echo "merge-gate: テストが通らない（終了コード $rc・${ran:-?} 本）。マージしない" >&2
+  echo "merge-gate: テストが通らない（終了コード ${rc}・${ran:-?} 本）。マージしない" >&2
   grep -E '^(FAIL|ERROR):' "$out" | head -10 >&2
   rm -rf "$(dirname "$out")"
   exit 1

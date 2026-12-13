@@ -142,4 +142,7 @@ main は作業ブランチのマージだけで進める。関所は git の hoo
 - `pre-merge-commit`・`pre-commit` → `merge-gate`：main でのマージの結果で全部のテストを流し、**終了コードが 0 で、テストの数が読めたときだけ** マージのコミットを作る。マージでない直接のコミットは止める。結果は `.git/merge-gate.tsv`（時刻・対象のコミット・前の main・ツリー・終了コード・テストの数）
 - `reference-transaction`：main を動かす直前に、新しい main のツリーが merge-gate を終了コード 0 で通ったかを見る。通っていなければ止める（`--no-verify`・早送り・amend・reset でも効く）
 
+- 関所が見るのは **中身（ツリー）**。中身が同じなら、メッセージだけを変えた amend は通る（テストを通った中身のまま）
+- 止まったあと作業ツリーと main が食い違ったら（reset の途中で止まったときなど）、`git reset --hard HEAD` で main に合わせる
+
 入れ方（clone のたびに 1 回）：`git config core.hooksPath tools/git-hooks && git config merge.ff false`
