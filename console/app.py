@@ -10,7 +10,6 @@ import re
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -303,8 +302,21 @@ def status():
 
 KEY_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 MAX_SAY_CHARS = 8000
-PENDING_SECONDS = 600           # 受付のまま、これを超えたら成否「不明」（自動で再試行しない）
-KEY_STATUSES = ("受付", "完了", "失敗", "不明")
+PENDING_SECONDS = 900           # 受付のまま、これを超えたら成否「不明」（モデルの呼び出しの時間切れ 600 秒より長く。自動で再試行しない）
+LOCAL_HOST_RE = re.compile(r"(127\.0\.0\.1|localhost):(\d{1,5})")
+UNKNOWN_MSG = "モデルを呼んだかどうか分からない。会話の記録を確かめてから、必要なら送り直す"
+LEDGER_BROKEN_MSG = "台帳が壊れている。人が確かめる"
+STOP_REASONS = {                # 止めた理由は、この決まった文だけを Console に返す（ChatError の文は返さない）
+    "not_approved": "送り先の承認が無い",
+    "secret": "秘密らしい並びがある",
+    "context": "文脈の上限",
+    "pack_limit": "資料が上限を超える",
+}
+STOP_OTHER = "その他の理由で送る前に止めた"
+
+
+class LedgerBroken(Exception):
+    pass
 
 
 def _origin_ok(request: Request) -> bool:
@@ -313,9 +325,11 @@ def _origin_ok(request: Request) -> bool:
         return False
     want = os.environ.get("RUKA_CONSOLE_ORIGIN", "")
     if want:
-        return origin.rstrip("/") == want.rstrip("/")
-    host = request.headers.get("host", "")
-    return bool(host) and urlsplit(origin).netloc == host
+        return origin == want.rstrip("/")
+    m = LOCAL_HOST_RE.fullmatch(request.headers.get("host", ""))     # DNS rebinding 対策：Host は手元の名前だけ
+    if not m or not 1 <= int(m.group(2)) <= 65535:
+        return False
+    return origin in (f"http://127.0.0.1:{m.group(2)}", f"http://localhost:{m.group(2)}")
 
 
 def _keys_path(sid: str) -> Path:
@@ -323,10 +337,15 @@ def _keys_path(sid: str) -> Path:
 
 
 def _append_key_row(fd: int, row: dict) -> None:
-    os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
+    """1 行を書き、書けた長さを確かめ、fsync してから返す（モデルを呼ぶ前に、受付が確かに残るように）。"""
+    data = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
+    if os.write(fd, data) != len(data):
+        raise OSError("台帳に書ききれなかった")
+    os.fsync(fd)
 
 
 def _key_rows(fd: int) -> list:
+    """台帳の全行。JSON にならない行・辞書でない行があれば LedgerBroken（送らずに止める）。"""
     os.lseek(fd, 0, os.SEEK_SET)
     raw = b""
     while True:
@@ -336,12 +355,15 @@ def _key_rows(fd: int) -> list:
         raw += chunk
     rows = []
     for line in raw.decode("utf-8", "replace").splitlines():
+        if not line.strip():
+            continue
         try:
             r = json.loads(line)
         except ValueError:
-            continue
-        if isinstance(r, dict):
-            rows.append(r)
+            raise LedgerBroken()
+        if not isinstance(r, dict):
+            raise LedgerBroken()
+        rows.append(r)
     return rows
 
 
@@ -360,10 +382,14 @@ def _record(sid: str, row: dict) -> None:
         os.close(fd)
 
 
-def _safe_msg(e: Exception) -> str:
-    """止めた理由。秘密らしい並びが混ざるなら出さない（秘密の値・パックの中身は元々入らない）。"""
-    msg = str(e)[:200]
-    return "送らなかった（関所で止めた）" if context.scan_secrets(msg) else msg
+def _safe_detail(e: Exception) -> str:
+    """記録に残す詳細（Console には返さない）。家の道は ~ に。秘密らしい並びが混ざるなら出さない。"""
+    msg = _tilde(str(e))[:200]
+    return "（秘密らしい並びがあるため省略）" if context.scan_secrets(msg) else msg
+
+
+def _unknown() -> JSONResponse:
+    return JSONResponse({"status": "不明", "message": UNKNOWN_MSG}, status_code=502)
 
 
 def _result(sid: str, last: dict) -> JSONResponse:
@@ -372,7 +398,7 @@ def _result(sid: str, last: dict) -> JSONResponse:
         seq = last.get("seq")
         rep = next((m for m in chat.read_messages(sid) if m.get("seq") == seq and m.get("speaker") == chat.BOT), None)
         if rep is None:
-            return JSONResponse({"status": "不明", "message": "完了の記録はあるが、返事の行が見つからない。再送しない"})
+            return _unknown()
         pack = rep.get("pack") if isinstance(rep.get("pack"), dict) else {}
         props = [{**p, "status": "案（未決定）"} for p in rproject.extract_proposals(rep.get("text", ""))]
         return JSONResponse({"status": "完了",
@@ -383,8 +409,10 @@ def _result(sid: str, last: dict) -> JSONResponse:
     if st == "受付":
         return JSONResponse({"status": "受付", "message": "処理中"}, status_code=202)
     if st == "失敗":
-        return JSONResponse({"status": "失敗", "message": last.get("message", "")}, status_code=422)
-    return JSONResponse({"status": "不明", "message": "成否が分からない。自動では再送しない。新しいキーで送り直す"})
+        msg = last.get("message")
+        return JSONResponse({"status": "失敗", "message": msg if msg in (*STOP_REASONS.values(), STOP_OTHER) else STOP_OTHER},
+                            status_code=422)
+    return _unknown()
 
 
 @app.post("/api/chats/{sid}/say")
@@ -398,17 +426,16 @@ async def say(sid: str, request: Request):
         raise HTTPException(400, "JSON ではない")
     text = body.get("text") if isinstance(body, dict) else None
     key = body.get("key") if isinstance(body, dict) else None
-    target = body.get("target") if isinstance(body, dict) else None
     if not (isinstance(text, str) and text.strip() and len(text) <= MAX_SAY_CHARS):
         raise HTTPException(400, f"text が空か長すぎる（{MAX_SAY_CHARS} 字まで）")
     if not (isinstance(key, str) and KEY_RE.fullmatch(key)):
         raise HTTPException(400, "key の形が違う")
-    if target is not None and not (isinstance(target, str) and ID_RE.fullmatch(target)):
-        raise HTTPException(400, "target の形が違う")
-    return await run_in_threadpool(_say_once, sid, text, key, target)
+    if isinstance(body, dict) and "target" in body:                                      # 送り先は会話の session.json のものだけ（差し替えを受け付けない）
+        raise HTTPException(400, "target は受け付けない")
+    return await run_in_threadpool(_say_once, sid, text, key)
 
 
-def _say_once(sid: str, text: str, key: str, target):
+def _say_once(sid: str, text: str, key: str):
     try:
         info = chat.load_session(sid)
     except (chat.ChatError, OSError, ValueError):
@@ -416,34 +443,42 @@ def _say_once(sid: str, text: str, key: str, target):
     if not info.get("project"):
         raise HTTPException(403, "project の無い会話には書けない")
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    name = info["target"]
     fd = _open_keys(sid)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        mine = [r for r in _key_rows(fd) if r.get("key") == key]
+        try:
+            rows = _key_rows(fd)
+        except LedgerBroken:
+            return JSONResponse({"status": "失敗", "message": LEDGER_BROKEN_MSG}, status_code=503)   # 送らずに止める
+        mine = [r for r in rows if r.get("key") == key]
         if mine:
-            if any(r.get("sha256") != digest for r in mine):
-                raise HTTPException(409, "同じキーで違う本文は送れない")
+            if any(r.get("sha256") != digest or r.get("target") != name for r in mine):
+                raise HTTPException(409, "同じキーで違う本文・送り先は送れない")
             last = mine[-1]
             if last.get("status") == "受付" and time.time() - float(last.get("time") or 0) > PENDING_SECONDS:
                 last = {**last, "status": "不明"}
                 _append_key_row(fd, {**last, "time": time.time()})
             return _result(sid, last)
-        _append_key_row(fd, {"key": key, "sha256": digest, "status": "受付", "seq": None, "time": time.time()})
+        try:
+            _append_key_row(fd, {"key": key, "sha256": digest, "target": name, "status": "受付", "seq": None,
+                                 "time": time.time()})
+        except OSError:
+            return JSONResponse({"status": "失敗", "message": LEDGER_BROKEN_MSG}, status_code=503)   # 受付が残せない＝呼ばない
     finally:
         os.close(fd)                                          # 閉じれば鍵も外れる（処理中は鍵を持たない）
+    base = {"key": key, "sha256": digest, "target": name}
     try:
         policy = context.load_policy()
-        name = target or info["target"]
         tgt = policy["targets"].get(name)
         send = bool(tgt) and not chat._is_mock(tgt)           # 送り先が mock 以外なら True（policy の関所が最後の門）
-        reply = chat.say(sid, text, target=target, send=send)
+        reply = chat.say(sid, text, send=send)
     except chat.ChatError as e:                               # 送る前に止めた（モデルは呼んでいない）
-        msg = _safe_msg(e)
-        _record(sid, {"key": key, "sha256": digest, "status": "失敗", "seq": None, "message": msg})
+        msg = STOP_REASONS.get(getattr(e, "kind", ""), STOP_OTHER)
+        _record(sid, {**base, "status": "失敗", "seq": None, "message": msg, "detail": _safe_detail(e)})
         return JSONResponse({"status": "失敗", "message": msg}, status_code=422)
-    except Exception:                                         # noqa: BLE001  成否が分からない。本文は出さず、再試行しない
-        _record(sid, {"key": key, "sha256": digest, "status": "不明", "seq": None})
-        return JSONResponse({"status": "不明", "message": "成否が分からない。自動では再送しない。新しいキーで送り直す"},
-                            status_code=502)
-    _record(sid, {"key": key, "sha256": digest, "status": "完了", "seq": reply["seq"]})
+    except Exception as e:                                    # noqa: BLE001  呼んだあとの失敗・想定外。成否が分からない。再試行しない
+        _record(sid, {**base, "status": "不明", "seq": None, "detail": _safe_detail(e)})
+        return _unknown()
+    _record(sid, {**base, "status": "完了", "seq": reply["seq"]})
     return _result(sid, {"status": "完了", "seq": reply["seq"]})

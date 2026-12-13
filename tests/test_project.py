@@ -36,6 +36,17 @@ class HubMixin:
         return hub
 
 
+def min_limit(hub) -> int:
+    """必須（現在地と計画・最新の Council の結論）が入る、いちばん小さい max_chars。"""
+    n = 1
+    while True:
+        try:
+            project.build_pack(hub, now=NOW, max_chars=n)
+            return n
+        except project.ProjectPackError:
+            n += 1
+
+
 class PackTest(HubMixin, NoOutsideTestCase):
     def test_order_newest_first_and_sources(self):
         p = project.build_pack(self.make_hub(), now=NOW)
@@ -79,7 +90,7 @@ class PackTest(HubMixin, NoOutsideTestCase):
     def test_limit_drops_later_and_older(self):
         hub = self.make_hub()
         full = project.build_pack(hub, now=NOW)
-        small = project.build_pack(hub, now=NOW, max_chars=len("# 現在地\n済み：A。") + 60)
+        small = project.build_pack(hub, now=NOW, max_chars=min_limit(hub) + 60)
         self.assertIn("現在地", small["text"])
         self.assertNotIn("古い残り", small["text"])
         self.assertTrue(small["dropped"])
@@ -87,7 +98,7 @@ class PackTest(HubMixin, NoOutsideTestCase):
         self.assertIn("未解決事項#新しい残り", small["dropped"])
         self.assertEqual(full["dropped"], [])
         # 新しい節が先に残る
-        mid = project.build_pack(hub, now=NOW, max_chars=80)
+        mid = project.build_pack(hub, now=NOW, max_chars=min_limit(hub) + 40)
         if "古い決定" in mid["text"]:
             self.assertIn("新しい決定", mid["text"])
 
@@ -101,9 +112,9 @@ class PackTest(HubMixin, NoOutsideTestCase):
         self.assertLess(full.index("新しい進行役の結論"), full.index("中の決めごと"))        # ファイルの新しい順
         self.assertLess(full.index("中の決めごと"), full.index("こう決めた"))
         self.assertNotIn("使わない", full)
-        base = len(project.build_pack(hub, now=NOW, max_chars=1)["text"])                     # 必須だけ
+        base = len(project.build_pack(hub, now=NOW, max_chars=min_limit(hub))["text"])        # 必須だけ
         seen_open = False
-        for limit in range(1, 700, 5):
+        for limit in range(min_limit(hub), 700, 5):
             p = project.build_pack(hub, now=NOW, max_chars=limit)
             t = p["text"]
             self.assertIn("済み：A", t)                                                       # ① は必ず残る
@@ -119,6 +130,44 @@ class PackTest(HubMixin, NoOutsideTestCase):
                 self.assertIn("新しい決定", t)
         self.assertTrue(seen_open)
         self.assertGreater(base, 0)
+
+    def test_required_over_limit_raises(self):
+        hub = self.make_hub()
+        lo = min_limit(hub)
+        self.assertGreater(lo, 1)
+        with self.assertRaises(project.ProjectPackError):
+            project.build_pack(hub, now=NOW, max_chars=lo - 1)                                 # 切り詰めない
+        self.assertIn("済み：A", project.build_pack(hub, now=NOW, max_chars=lo)["text"])
+
+    def test_dates_format_and_future_verified(self):
+        hub = self.make_hub()
+        ov = hub / "docs/00_overview/現在地と計画.md"
+        for bad in ("2026-1-5", "20261213", "2026-13-40", "12/13/2026", "2026-12-13T10:00"):
+            ov.write_text(fm("2026-12-12", bad) + "x", encoding="utf-8")
+            p = project.build_pack(hub, now=NOW)
+            self.assertIsNone(p["sources"][0]["verified"], bad)
+            self.assertTrue(p["stale"], bad)
+        ov.write_text(fm(bad, "2026-12-13") + "x", encoding="utf-8")                              # 形の違う last_updated は mtime
+        self.assertRegex(project.build_pack(hub, now=NOW)["sources"][0]["updated"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertNotEqual(project.build_pack(hub, now=NOW)["sources"][0]["updated"], bad)
+        ov.write_text(fm("2026-12-12", "2026-12-15") + "x", encoding="utf-8")                     # 未来の verified
+        p = project.build_pack(hub, now=NOW)
+        self.assertIsNone(p["sources"][0]["verified"])
+        self.assertTrue(p["stale"])
+        ov.write_text(fm("2026-12-12", "2026-12-14") + "x", encoding="utf-8")                     # 当日は有効
+        self.assertEqual(project.build_pack(hub, now=NOW)["sources"][0]["verified"], "2026-12-14")
+        self.assertIsNone(project._day(20261213))                                                  # 文字列でない
+
+    def test_council_order_filename_date_first(self):
+        hub = self.make_hub()
+        c = hub / "notes/council"
+        (c / "2026-12-20-b.md").write_text(fm("2026-12-02") + "## 決めごと\n名前が新しい。\n", encoding="utf-8")
+        (c / "memo.md").write_text(fm("2026-12-15") + "## 決めごと\n日付は中身から。\n", encoding="utf-8")
+        (c / "zzz.md").write_text("## 決めごと\n日付なし。\n", encoding="utf-8")                 # mtime（今日）
+        os.utime(c / "zzz.md", (1, 1))                                                             # 1970 年
+        t = project.build_pack(hub, now=NOW)["text"]
+        order = [t.index(x) for x in ("名前が新しい", "日付は中身から", "こう決めた", "日付なし")]
+        self.assertEqual(order, sorted(order))
 
     def test_flagged_doc_and_section_withheld(self):
         hub = self.make_hub()
@@ -245,6 +294,22 @@ class ConsultChatTest(HubMixin, NoOutsideTestCase):
         with self.assertRaises(chat.ChatError):
             chat.say("c1", "あ")
         self.assertEqual(chat.read_messages("c1"), [])
+
+    def test_error_after_call_is_not_chat_error(self):
+        self.spy()
+        chat.new_session("c1", project="ruka-core", hub=self.hub)
+        with mock.patch.object(project, "check_answer", side_effect=OSError("disk")):
+            with self.assertRaises(chat.ChatAfterCallError) as e:
+                chat.say("c1", "あ")
+        self.assertNotIsInstance(e.exception, chat.ChatError)
+        with mock.patch.object(adapters.MockAdapter, "ask", side_effect=TimeoutError("t")):
+            with self.assertRaises(chat.ChatAfterCallError):
+                chat.say("c1", "い")
+        with mock.patch.object(adapters.MockAdapter, "ask", return_value=adapters.Reply("r", "m")):
+            with mock.patch.object(project, "build_pack", side_effect=project.ProjectPackError("x")):
+                with self.assertRaises(chat.ChatError) as e:
+                    chat.say("c1", "う")
+        self.assertEqual(e.exception.kind, "pack_limit")
 
     def test_non_mock_needs_project_ok(self):
         root = self.copy_root()

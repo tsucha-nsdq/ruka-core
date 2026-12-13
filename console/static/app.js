@@ -230,6 +230,11 @@ async function sendSay() {
   const btn = document.getElementById("say-send");
   const text = box.value.trim();
   if (busy || !text || !current) return;
+  if (pending && pending.unknown && pending.sid === current && pending.text === text) {
+    // 成否が「不明」だった送信を、人が確かめたうえで送り直すときだけ新しいキーにする（自動では替えない）
+    if (!confirm("モデルを呼んだかどうか分からなかった。会話の記録を確かめましたか？ 新しいキーで送り直します。")) return;
+    pending = null;
+  }
   if (!pending || pending.sid !== current || pending.text !== text)
     pending = { sid: current, key: crypto.randomUUID(), text: text };
   busy = true;
@@ -251,8 +256,13 @@ async function sendSay() {
       sayStatus("返事が来た");
       await renderDetail();
     } else if (j.status === "不明" || j.status === "失敗") {
-      pending = null;   // 自動では再送しない。直して押せば新しいキーで送り直す
-      sayStatus((j.status === "不明" ? "成否が分からない。" : "送らなかった。") + (j.message || "") + "（直して押すと新しいキーで送る）");
+      if (j.status === "不明") {
+        pending.unknown = true;   // 自動では再送しない・キーも替えない。人が記録を確かめて押したときに新しいキー
+        sayStatus((j.message || "モデルを呼んだかどうか分からない。") + "（会話の記録を確かめてから、送り直すなら押す）");
+      } else {
+        pending = null;   // モデルは呼んでいない。直して押せば新しいキーで送る
+        sayStatus("送らなかった。" + (j.message || "") + "（直して押すと新しいキーで送る）");
+      }
     } else {
       sayStatus("送れなかった（" + r.status + (j.detail ? "：" + j.detail : "") + "）。同じ内容でもう一度押すと、同じキーで再送する");
     }
