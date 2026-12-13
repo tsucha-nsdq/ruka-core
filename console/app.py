@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 
 from ruka_core import chat, context, council, project as rproject, share
+from console import devices
 
 STATIC = Path(__file__).resolve().parent / "static"
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -76,6 +77,25 @@ def _host_ok(request: Request) -> bool:
     return bool(m) and 1 <= int(m.group(2)) <= 65535
 
 
+DEVICE_COOKIE = "ruka_device"
+DEVICE_FREE_GET = {"/", "/app.js", "/style.css", "/register", "/register.js"}      # 画面の静的ファイル（中身は何も返さない）
+DEVICE_FREE_POST = {"/api/devices/register"}
+
+
+def _device_required() -> bool:
+    return os.environ.get("RUKA_CONSOLE_REQUIRE_DEVICE") == "1"
+
+
+def _device_ok(request: Request) -> bool:
+    """RUKA_CONSOLE_REQUIRE_DEVICE=1 のとき、画面の静的ファイル・登録以外は、有効な端末の合言葉（Cookie）が要る。"""
+    if not _device_required():
+        return True
+    path, method = request.url.path, request.method
+    if (method in ("GET", "HEAD") and path in DEVICE_FREE_GET) or (method == "POST" and path in DEVICE_FREE_POST):
+        return True
+    return devices.verify(request.cookies.get(DEVICE_COOKIE)) is not None
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
     owner = os.environ.get("RUKA_CONSOLE_OWNER", "")
@@ -83,6 +103,9 @@ async def guard(request: Request, call_next):
         resp = await call_next(request)
     elif not owner or request.headers.get("Tailscale-User-Login") != owner or not _host_ok(request):
         resp = JSONResponse({"error": "forbidden"}, status_code=403)
+    elif not _device_ok(request):
+        resp = JSONResponse({"error": "device_not_registered",
+                             "message": "この端末は登録されていない。AriaServer で ruka-console-device add を"}, status_code=401)
     else:
         resp = await call_next(request)
     for k, v in HEADERS.items():
@@ -98,6 +121,40 @@ def healthz():
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html", media_type="text/html; charset=utf-8")
+
+
+@app.get("/register")
+def register_page():
+    return FileResponse(STATIC / "register.html", media_type="text/html; charset=utf-8")
+
+
+@app.get("/register.js")
+def register_js():
+    return FileResponse(STATIC / "register.js", media_type="text/javascript; charset=utf-8")
+
+
+@app.post("/api/devices/register")
+async def register_device(request: Request):
+    if request.headers.get("x-ruka-console") != "1" or not _origin_ok(request):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON ではない")
+    code = body.get("code") if isinstance(body, dict) else None
+    name = body.get("name") if isinstance(body, dict) else None
+    if not isinstance(code, str):
+        raise HTTPException(400, "code の形が違う")
+    try:
+        token = await run_in_threadpool(devices.register, code, name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if token is None:
+        return JSONResponse({"error": "forbidden", "message": "登録コードが違う・失効した・使用済み"}, status_code=403)
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(DEVICE_COOKIE, token, max_age=180 * 24 * 3600, path="/", httponly=True, samesite="strict",
+                    secure=os.environ.get("RUKA_CONSOLE_ORIGIN", "").lower().startswith("https://"))
+    return resp
 
 
 @app.get("/app.js")

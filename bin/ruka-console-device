@@ -1,0 +1,36 @@
+#!/usr/bin/python3 -I
+# ruka-console-device : Ruka Console の端末の合言葉の管理（標準ライブラリだけ）。add <名前> / list / revoke <名前|id> / revoke-all
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from console import devices
+
+
+def main(argv):
+    cmd = argv[0] if argv else ""
+    if cmd == "add" and len(argv) == 2:
+        try:
+            code = devices.add(argv[1])
+        except ValueError as e:
+            print(f"ruka-console-device: {e}", file=sys.stderr)
+            return 2
+        print(code)
+        print(f"（10 分・1 回だけ有効。端末で /register を開いて入れる）", file=sys.stderr)
+        return 0
+    if cmd == "list" and len(argv) == 1:
+        for d in devices.list_devices():
+            state = "失効 " + devices.fmt_time(d.get("revoked_at")) if d.get("revoked_at") else "有効"
+            print(f"{d.get('id')}\t{d.get('name')}\t作成 {devices.fmt_time(d.get('created'))}\t"
+                  f"最後 {devices.fmt_time(d.get('last_used'))}\t{state}")
+        return 0
+    if cmd == "revoke" and len(argv) == 2:
+        n = devices.revoke(argv[1])
+        print(f"{n} 台を失効させた")
+        return 0 if n else 1
+    if cmd == "revoke-all" and len(argv) == 1:
+        print(f"{devices.revoke_all()} 台を失効させた")
+        return 0
+    print("使い方: ruka-console-device add <名前> | list | revoke <名前|id> | revoke-all", file=sys.stderr)
+    return 2
+
+
+sys.exit(main(sys.argv[1:]))
