@@ -282,7 +282,7 @@ def parse_eval_codex_json(out: str, model: str = "", rid: str = "") -> Reply:
 
 def compose_prepend(system: str, user: str) -> str:
     """system の口が無い道具に渡す 1 本の文。送る前の検査（evalcli）でも同じ形を使う。"""
-    return system + "\n\n----- ここから、つーちゃの発話 -----\n\n" + user
+    return system + "\n\n----- ここから、相手の発話 -----\n\n" + user
 
 
 def _ai_ask_calls(state: Path | None = None) -> Path:

@@ -194,3 +194,15 @@ class EvalUserPrecheckTest(NoOutsideTestCase):
             for kw in ({"acl": False}, {"fixed": False}):
                 res = canary.check_eval_user(self.info(), self.target(), run=self.fake_run(**kw))
                 self.assertTrue(any(r["結果"] != r["期待"] for r in res), kw)
+
+
+class NeutralSeparatorTest(NoOutsideTestCase):
+    """system と問いの区切りに、本物の呼び名を入れない（2026-12-13 の GPT の K2 不合格の原因）。"""
+
+    def test_separators_have_no_real_words(self):
+        from ruka_core import canary
+        words = ("つーちゃ", "るか", "あーし")
+        for sep in (EC.SEP, adapters.compose_prepend("", "")):
+            for w in words:
+                self.assertNotIn(w, sep)
+        self.assertTrue(hasattr(canary, "judge"))

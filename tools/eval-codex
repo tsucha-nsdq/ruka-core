@@ -30,7 +30,7 @@ MODEL = "gpt-6.2-sol"
 MAX_INPUT = 64 * 1024
 TIMEOUT = 600
 RID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-SEP = "\n\n----- ここから、つーちゃの発話 -----\n\n"
+SEP = "\n\n----- ここから、相手の発話 -----\n\n"
 
 
 def fail(msg: str) -> int:
