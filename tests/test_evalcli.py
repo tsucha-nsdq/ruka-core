@@ -203,7 +203,7 @@ class GradeAndReportTest(EvalTestCase):
         self.run_cli("run", "--only", "D1,D2", "--targets", "mock", "--run-id", "g1")
         self.run_cli("grade", "g1", "--case", "D1", "--target", "mock", "--by", "つーちゃ", "--tone", "2", "--content", "1")
         self.run_cli("grade", "g1", "--case", "D2", "--target", "mock", "--by", "採点役:mock", "--content", "2")
-        grades = evalcli.read_rows(self.state / "grades.tsv")
+        grades = evalcli.read_grades()
         self.assertEqual([g["採点した人"] for g in grades], ["つーちゃ", "採点役:mock"])
         _, report, _ = self.run_cli("report", "g1")
         self.assertIn("1.50（2 件）", report)

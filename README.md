@@ -15,6 +15,7 @@
 | `policy/policy.json` | 送り先の格（T0〜T3）と、実行環境の一覧（呼び方・区分・承認の印） |
 | `eval/pack.md` | 評価用の記憶パック（作り物と、外に出してよい約束だけ） |
 | `eval/cases.md` | 評価の問い 30 問（A 組） |
+| `eval/rubric.md` | 採点基準（比較試験の答えを見る前に確定。版と sha256 を採点の記録に残す） |
 | `bin/ruka-context` | 共通コンテキストを組み立てる。**LLM を呼ばない** |
 | `bin/ruka-eval` | 問いを回す・記録する・旗を立てる・表にする。記録と表は **LLM を呼ばない** |
 | `tests/` | テスト（モックだけ。本物のコマンド・ネットワークを呼んだら落ちる） |
@@ -28,7 +29,9 @@ bin/ruka-eval targets                                 # 実行環境の一覧（
 bin/ruka-eval run --cases A --targets mock --dry-run  # 関所だけ通して、何を回すかを見る
 bin/ruka-eval run --cases A --targets mock,mock-keigo # モックで 1 周（何も呼ばない）
 bin/ruka-eval grade <run_id> --case D1 --target mock --by つーちゃ --tone 2 --content 2
-bin/ruka-eval report <run_id>                         # 表（Markdown）
+bin/ruka-eval report <run_id>                         # 表（Markdown）。基準点（policy の baseline）は記憶の正確性の並びに入れない
+bin/ruka-eval blind <run_id>                          # モデル名を伏せた採点の表・用紙・対応表（<run_id>/blind-<伏せ ID>/）
+bin/ruka-eval unblind <blind のフォルダ> --by つーちゃ  # 書き込んだ用紙を対応表で戻して点を記録（grades-v2.tsv）
 /usr/bin/python3 -m unittest discover -s tests -t .   # テスト
 ```
 
