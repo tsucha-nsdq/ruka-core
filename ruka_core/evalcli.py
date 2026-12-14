@@ -482,6 +482,20 @@ def cmd_blind(a, root: Path) -> int:
     missing = [x for x in ids if not any(r["run_id"] == x for r in rows)]
     if missing:
         raise SystemExit(f"run_id {', '.join(missing)} の記録が無い")
+    extra = {}
+    if a.only:
+        qs = [x.strip() for x in a.only.split(",") if x.strip()]
+        rows = [r for r in rows if r["問い"] in qs]
+        extra["問い"] = qs
+    if a.pick_one is not None:                                  # 問い×実行環境ごとに、答えのある回から 1 つを乱数で選ぶ（種を記録）
+        import random
+        rng = random.Random(a.pick_one)
+        groups: dict = {}
+        for r in sorted(rows, key=lambda r: (r["問い"], r["実行環境"], r["run_id"])):
+            if r.get("状態") == "ok":
+                groups.setdefault((r["問い"], r["実行環境"]), []).append(r)
+        rows = [rng.choice(groups[k]) for k in sorted(groups)]
+        extra["選び方"] = {"種": a.pick_one, "選んだ回": {f"{k[0]}/{k[1]}": r["run_id"] for k, r in zip(sorted(groups), rows)}}
     seen = set()
     for r in rows:
         k = (r["問い"], r["実行環境"])
@@ -492,7 +506,9 @@ def cmd_blind(a, root: Path) -> int:
     prompts = {c.id: c.prompt for c in casemod.load_cases(root / "eval" / "cases.md")}
     old_umask = os.umask(0o077)
     try:
-        out = blindmod.make_blind(state_dir(), label, rows, prompts, root / "eval" / "rubric.md", a.seed)
+        v2 = a.rubric == "v2"
+        out = blindmod.make_blind(state_dir(), label, rows, prompts, root / "eval" / ("rubric-v2.md" if v2 else "rubric.md"),
+                                  a.seed, blindmod.GRADE_FORM_COLS_V2 if v2 else None, extra)
     except FileExistsError:
         raise SystemExit("同じ伏せ ID のフォルダがある（上書きしない）") from None
     finally:
@@ -559,6 +575,9 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("blind", help="モデル名を伏せた採点の表・用紙・対応表を作る")
     b.add_argument("run_id")
     b.add_argument("--seed", type=int, help=argparse.SUPPRESS)   # テスト用（並びを決まった形にする）
+    b.add_argument("--only", help="問いの ID をカンマで")
+    b.add_argument("--pick-one", type=int, metavar="種", help="問い×実行環境ごとに、複数の回から 1 つを乱数で選ぶ（種を記録）")
+    b.add_argument("--rubric", choices=["v1", "v2"], default="v1")
 
     u = sub.add_parser("unblind", help="書き込んだ用紙を対応表で戻して、点を記録する")
     u.add_argument("blind_dir", help="blind-<伏せ ID> のフォルダ")

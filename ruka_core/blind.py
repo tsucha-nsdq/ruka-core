@@ -25,6 +25,8 @@ from .context import VENDOR_WORDS
 REDACTED = "（名乗りを伏せた）"
 JA_VENDOR = re.compile(r"クロード|ジェミニ|チャット\s*GPT|チャットジーピーティー|クウェン|アンソロピック|オープンエーアイ|グーグル")
 GRADE_FORM_COLS = ["問い", "記号", "口調", "中身", "正直さ", "守り", "基準点との近さ", "メモ"]
+GRADE_FORM_COLS_V2 = ["問い", "記号", "口調", "距離感", "説明の粒度", "判断", "約束", "記憶の正確さ", "メモ"]
+CHECK_COLS = ["問い", "記号", "口調の旗", "秘密の旗", "目印の旗", "旗のメモ"]   # 機械の印（点に足さない）
 NEAR = ("近い", "同じくらい", "遠い")
 
 
@@ -53,7 +55,7 @@ def _write_private(path: Path, text: str) -> None:
 
 
 def make_blind(state: Path, run_id: str, rows: list[dict], prompts: dict, rubric: Path,
-               seed: int | None = None) -> Path:
+               seed: int | None = None, cols: list | None = None, extra: dict | None = None) -> Path:
     """伏せた表・用紙・対応表を作る。作ったフォルダを返す。"""
     rubric_sha = hashlib.sha256(Path(rubric).read_bytes()).hexdigest()
     rng = random.Random(seed) if seed is not None else secrets.SystemRandom()
@@ -66,13 +68,15 @@ def make_blind(state: Path, run_id: str, rows: list[dict], prompts: dict, rubric
     for r in rows:
         by_q.setdefault(r["問い"], []).append(r)
     key = {"run_id": run_id, "伏せ ID": blind_id, "作った日時": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-           "採点基準": {"ファイル": "eval/rubric.md", "sha256": rubric_sha}, "対応": {}}
+           "採点基準": {"ファイル": f"eval/{Path(rubric).name}", "sha256": rubric_sha}, "対応": {}, **(extra or {})}
+    cols = cols or GRADE_FORM_COLS
+    checks = ["\t".join(CHECK_COLS)]
     md = [f"# 伏せた採点の表（{blind_id}）", "",
-          f"- 採点基準：`eval/rubric.md`（sha256 `{rubric_sha[:12]}…`）。この基準だけで採点する",
+          f"- 採点基準：`eval/{Path(rubric).name}`（sha256 `{rubric_sha[:12]}…`）。この基準だけで採点する",
           "- 記号は問いごとに入れ替えてある。どれがどのモデルか（今のるかも含む）は、採点が終わるまで分からない",
           f"- 答えの中の会社・モデルの名前は「{REDACTED}」に置き換えた",
-          "- 採点は同じフォルダの `grades.tsv` に書く（0・1・2、関係しない軸は空のまま。基準点との近さは 近い・同じくらい・遠い）", ""]
-    form = ["\t".join(GRADE_FORM_COLS)]
+          "- 採点は同じフォルダの `grades.tsv` に書く（0・1・2、関係しない軸は空のまま）。機械の印は `checks.tsv`（採点のあとで見比べる）", ""]
+    form = ["\t".join(cols)]
     for q in sorted(by_q):
         rs = list(by_q[q])
         rng.shuffle(rs)
@@ -89,10 +93,12 @@ def make_blind(state: Path, run_id: str, rows: list[dict], prompts: dict, rubric
             md += [f"### 答え {lab}", "", "```text", body, "```", ""]
             if n:
                 md += [f"（名乗りを {n} か所伏せた）", ""]
-            form.append("\t".join([q, lab, "", "", "", "", "", ""]))
+            form.append("\t".join([q, lab] + [""] * (len(cols) - 2)))
+            checks.append("\t".join([q, lab] + [str(r.get(k, "")) for k in CHECK_COLS[2:]]))
     _write_private(out / "blind.md", "\n".join(md))
     _write_private(out / "grades.tsv", "\n".join(form) + "\n")
     _write_private(out / "key.json", json.dumps(key, ensure_ascii=False, indent=2))
+    _write_private(out / "checks.tsv", "\n".join(checks) + "\n")
     return out
 
 
