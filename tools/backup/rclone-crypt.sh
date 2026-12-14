@@ -9,6 +9,8 @@ CONF="$HOME/.config/ruka-backup/rclone.conf"
 if [ "${RUKA_BACKUP_LOCAL_KEY:-}" = "1" ]; then
   exec rclone --config "$CONF" "$@"
 fi
+# 1Password の鍵の控えは、旧の鍵（state-crypt/）と混ぜないで別のフォルダへ
+export RCLONE_CONFIG_GEN3CRYPT_REMOTE="${RCLONE_CONFIG_GEN3CRYPT_REMOTE:-$HOME/ruka-backup/out/crypt-op}"
 exec "$HOME/.local/bin/opc" run ruka-backup -- /bin/bash -c '
   set -euo pipefail
   [ -n "${RUKA_BACKUP_PASSWORD:-}" ] && [ -n "${RUKA_BACKUP_SALT:-}" ] || { echo "1Password から鍵が取れない" >&2; exit 1; }
