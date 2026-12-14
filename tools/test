@@ -1,0 +1,27 @@
+#!/bin/bash
+# ruka-core の共通の試験の入口。本体と Console の両方を流し、終了コードをそのまま返す（失敗を隠さない）。
+#   tools/test           … 全部（本体＋Console）
+#   tools/test --quick   … 本体だけ（Console の venv が無いときも）
+# 全部の出力は .git/test-last.txt。失敗したら .git/test-fail-<日時>.txt にも残す。画面には要約だけ（終了コードは変わらない）。
+set -o pipefail
+root=$(git rev-parse --show-toplevel) || exit 2
+gd=$(git rev-parse --git-common-dir)
+out="$gd/test-last.txt"
+cd "$root" || exit 2
+{ /usr/bin/python3 -m unittest discover -s tests; } > "$out" 2>&1
+rc=$?
+ran=$(grep -E '^Ran [0-9]+ tests' "$out" | awk '{print $2}')
+crc=0
+if [ "${1:-}" != "--quick" ] && [ -x "$root/.venv-console/bin/python" ]; then
+  { "$root/.venv-console/bin/python" -m unittest discover -s console/tests -t .; } >> "$out" 2>&1
+  crc=$?
+fi
+if [ "$rc" -ne 0 ] || [ "$crc" -ne 0 ]; then
+  keep="$gd/test-fail-$(date '+%Y%m%d-%H%M%S').txt"
+  cp "$out" "$keep"
+  echo "test: 失敗（本体 ${rc}・Console ${crc}・本体 ${ran:-?} 本）。出力：${keep}" >&2
+  grep -E '^(FAIL|ERROR):' "$out" | head -10 >&2
+  exit 1
+fi
+echo "test: 通った（本体 ${ran:-?} 本・Console ${crc}）"
+exit 0

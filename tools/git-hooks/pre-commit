@@ -1,2 +1,10 @@
 #!/bin/sh
-exec "$(dirname "$0")/merge-gate"
+# main：関所（merge-gate）。作業ブランチ：Python が変わるコミットだけ、共通の試験（tools/test --quick）を流して、失敗したらコミットしない（2026-12-14）
+branch=$(git symbolic-ref --short -q HEAD || echo "")
+if [ "$branch" = "main" ]; then
+  exec "$(dirname "$0")/merge-gate"
+fi
+if git diff --cached --name-only | grep -qE '\.py$|^tools/(test|git-hooks/)|^bin/'; then
+  "$(git rev-parse --show-toplevel)/tools/test" --quick || { echo "pre-commit: 試験が通らないのでコミットしない" >&2; exit 1; }
+fi
+exit 0
