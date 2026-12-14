@@ -243,3 +243,61 @@ class EvalModelAdapterTest(NoOutsideTestCase):
         self.assertEqual((a["eval_model"], a["model"], a["enabled"]), ("gpt-6.2-astra", "gpt-6.2-astra", False))
         self.assertNotEqual(isolation.adapter_sha256(g), isolation.adapter_sha256(a))   # モデルが記録に結びつく
         self.assertEqual(isolation.adapter_sha256({**g}), isolation.adapter_sha256({k: v for k, v in g.items()}))
+
+
+class EvalCodexEffortTest(NoOutsideTestCase):
+    """R1-G の D・E：推論の強さは low・high だけ選べる。指定が無ければ何も付けない（A・B・C は今のまま）。"""
+
+    def test_no_effort_adds_nothing(self):
+        code, res, seen = run_ec({"request_id": "r-e0", "user": "問い", "model": "gpt-6.2-astra"})
+        self.assertEqual(code, 0)
+        self.assertNotIn("-c", seen["argv"])
+        self.assertNotIn("effort", res)
+
+    def test_high_passes_config_before_prompt(self):
+        code, res, seen = run_ec({"request_id": "r-e1", "user": "問い", "model": "gpt-6.2-sol", "effort": "high"})
+        self.assertEqual(code, 0)
+        argv = seen["argv"]
+        i = argv.index("-c")
+        self.assertEqual(argv[i + 1], "model_reasoning_effort=high")
+        self.assertEqual(argv[-1], "問い")                                       # 問いは最後のまま
+        self.assertEqual(res["effort"], "high")
+
+    def test_other_efforts_refused_without_running(self):
+        for bad in ("medium", "xhigh", "ultra", "high\nx", "", 1, None.__class__.__name__):
+            code, res, seen = run_ec({"request_id": "r-e2", "user": "問い", "effort": bad})
+            self.assertNotEqual(code, 0)
+            self.assertEqual(seen, {})
+
+    def test_usage_numbers_returned(self):
+        log = json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 5,
+                                                              "reasoning_output_tokens": 300, "note": "x"}}) + "\n"
+        code, res, seen = run_ec({"request_id": "r-e3", "user": "問い", "effort": "high"}, log=log)
+        self.assertEqual(code, 0)
+        self.assertEqual(res["usage"], {"input_tokens": 10, "output_tokens": 5, "reasoning_output_tokens": 300})
+
+
+class EvalEffortAdapterTest(NoOutsideTestCase):
+    def test_policy_high_targets_and_isolation_binding(self):
+        from ruka_core import context, isolation
+        pol = context.load_policy()
+        t = pol["targets"]
+        for name, model in (("gpt-user-astra-high", "gpt-6.2-astra"), ("gpt-user-high", "gpt-6.2-sol")):
+            x = t[name]
+            self.assertEqual((x["eval_model"], x["eval_effort"], x["enabled"]), (model, "high", False))
+        self.assertNotIn("eval_effort", t["gpt-user"])
+        self.assertNotIn("eval_effort", t["gpt-user-astra"])
+        a, ah = t["gpt-user-astra"], t["gpt-user-astra-high"]
+        self.assertNotEqual(isolation.adapter_sha256(a), isolation.adapter_sha256(ah))   # 強さが記録に結びつく
+        self.assertEqual(isolation.adapter_sha256(a), isolation.adapter_sha256({**ah, "eval_effort": None}))  # 違いは強さだけ
+        # 既存の口のハッシュは変わらない（12-15 03:13 の記録の値）
+        self.assertEqual(isolation.adapter_sha256(t["gpt-user"]),
+                         "514494de458a29065ed5282c86b5167cd9704448deb6ab495fc765d332c47bee")
+        self.assertEqual(isolation.adapter_sha256(a),
+                         "69d89cf573c8b55127965ce8d220c41b17250dd97773f615a0d992da3b5e7ceb")
+
+    def test_adapter_sends_effort_and_reads_usage(self):
+        from ruka_core import adapters
+        r = adapters.parse_eval_codex_json(json.dumps({"ok": True, "text": "やっほ", "model": "gpt-6.2-sol", "request_id": "q1",
+                                                       "effort": "high", "usage": {"reasoning_output_tokens": 42}}), rid="q1")
+        self.assertEqual((r.meta["effort"], r.meta["usage"]), ("high", {"reasoning_output_tokens": 42}))
