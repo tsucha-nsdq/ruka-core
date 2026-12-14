@@ -120,3 +120,36 @@ class VersionArgv0Test(NoOutsideTestCase):
             with self.assertRaises(adapters.NotApproved):
                 adapters.make_adapter(target, {"targets": {}}).ask("s", "u")
         self.assertEqual(seen, ["llm"])
+
+
+class CliVersionPathTest(NoOutsideTestCase):
+    """#!/usr/bin/env node の CLI（codex）でも、PATH が短い（launchd）ときに版が読める：CLI の置き場を PATH の先頭に足して呼ぶ。"""
+
+    def test_cli_dir_is_prepended_to_path(self):
+        import os
+        seen = {}
+
+        def fake_run(argv, **k):
+            seen["argv"], seen["path"] = argv, k["env"]["PATH"]
+            return subprocess.CompletedProcess(argv, 0, "codex-cli 9.9.9\n", "")
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}), mock.patch("subprocess.run", fake_run):
+            self.assertEqual(isolation.cli_version("/opt/x/bin/codex"), "codex-cli 9.9.9")
+        self.assertEqual(seen["argv"], ["/opt/x/bin/codex", "--version"])
+        self.assertEqual(seen["path"], "/opt/x/bin:/usr/bin:/bin")
+
+    def test_relative_name_keeps_env(self):
+        seen = {}
+
+        def fake_run(argv, **k):
+            seen["env"] = k.get("env")
+            return subprocess.CompletedProcess(argv, 0, "llm, version 0.38\n", "")
+        with mock.patch("subprocess.run", fake_run):
+            self.assertEqual(isolation.cli_version("llm"), "llm, version 0.38")
+        self.assertIsNone(seen["env"])
+
+    def test_unreadable_is_question_mark(self):
+        for err in (FileNotFoundError(), subprocess.TimeoutExpired("x", 1)):
+            with mock.patch("subprocess.run", side_effect=err):
+                self.assertEqual(isolation.cli_version("/nope/codex"), "?")
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 127, "", "env: node: No such file")):
+            self.assertEqual(isolation.cli_version("/nope/codex"), "?")
