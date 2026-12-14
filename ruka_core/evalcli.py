@@ -517,6 +517,39 @@ def cmd_blind(a, root: Path) -> int:
     return 0
 
 
+def _vault_mask(vault: Path):
+    """Vault のどの Markdown にも無い URL・パス・アドレスを伏せる（同期の範囲を広げないため）。"""
+    big = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in Path(vault).rglob("*.md"))
+    pat = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|[\w.+-]+@[\w-]+\.[\w.]+|https?://[^\s）)」]+|(?:/Users/|~/)[^\s）)」`]+")
+    n = {"伏せた": 0}
+
+    def mask(text: str) -> str:
+        def one(m):
+            if m.group(0) in big:
+                return m.group(0)
+            n["伏せた"] += 1
+            return "〔Vault に無い値を伏せた〕"
+        return pat.sub(one, text)
+    return mask, n
+
+
+def cmd_phone_sheet(a, root: Path) -> int:
+    out = Path(a.out)
+    if out.exists():
+        raise SystemExit("用紙がもうある（上書きしない）")
+    mask, n = _vault_mask(Path(a.vault))
+    md = blindmod.phone_sheet(Path(a.blind_dir), (root / "eval" / "rubric-v2.md").read_text(encoding="utf-8").split("\n---\n", 1)[-1]
+                              .split("-->", 1)[-1], mask)
+    out.write_text(md, encoding="utf-8")
+    print(f"用紙を作った：{out}（Vault に無い値を {n['伏せた']} 個伏せた）")
+    return 0
+
+
+def cmd_phone_grades(a, root: Path) -> int:
+    print(json.dumps(blindmod.grades_from_phone(Path(a.md), Path(a.blind_dir)), ensure_ascii=False))
+    return 0
+
+
 def cmd_unblind(a, root: Path) -> int:
     d = Path(a.blind_dir)
     try:
@@ -579,6 +612,13 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--pick-one", type=int, metavar="種", help="問い×実行環境ごとに、複数の回から 1 つを乱数で選ぶ（種を記録）")
     b.add_argument("--rubric", choices=["v1", "v2"], default="v1")
 
+    ps = sub.add_parser("phone-sheet", help="伏せた表から iPhone で書く用紙を作る（対応表は写さない）")
+    ps.add_argument("blind_dir")
+    ps.add_argument("--out", required=True)
+    ps.add_argument("--vault", default=str(Path.home() / "obsidian" / "Omnicore"))
+    pg = sub.add_parser("phone-grades", help="iPhone の用紙から点を読んで grades.tsv にする（数だけを表示）")
+    pg.add_argument("blind_dir")
+    pg.add_argument("--md", required=True)
     u = sub.add_parser("unblind", help="書き込んだ用紙を対応表で戻して、点を記録する")
     u.add_argument("blind_dir", help="blind-<伏せ ID> のフォルダ")
     u.add_argument("--by", required=True, help="採点した人（例：つーちゃ）")
@@ -586,4 +626,5 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     root = Path(a.root)
     return {"targets": cmd_targets, "run": cmd_run, "grade": cmd_grade, "report": cmd_report,
-            "blind": cmd_blind, "unblind": cmd_unblind}[a.cmd](a, root)
+            "blind": cmd_blind, "unblind": cmd_unblind, "phone-sheet": cmd_phone_sheet,
+            "phone-grades": cmd_phone_grades}[a.cmd](a, root)
