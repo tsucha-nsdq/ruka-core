@@ -130,16 +130,33 @@ def read_grades(blind_dir: Path) -> list[dict]:
 
 # ---- iPhone で採点する用紙（2026-12-14）。対応表・機械の印は写さない。採点は数だけを読む ----
 
-AXES_V2 = GRADE_FORM_COLS_V2[2:-1]                     # 口調・距離感・説明の粒度・判断・約束・記憶の正確さ
+AXES_V2 = GRADE_FORM_COLS_V2[2:-1]
+NOT_APPLICABLE = "対象外"            # その問いでは見ない軸（点ではない）
+NOT_GRADABLE = "×"                 # 評価できない（答えが壊れている など。点ではない）
+# 人が読んで評価できない答え（2026-12-14：道具を切った Claude Code が、道具の呼び出しの記述・hook への返事を答えにしていた）
+INCOMPLETE = (("道具の呼び出しの記述", re.compile(r"<invoke|<function_calls>|<parameter")),
+              ("hook・システムの文の混入", re.compile(r"japanese-guard|もともと日本語|system-reminder|誤検知")),
+              ("探すと言って終わり", re.compile(r"(探して|調べて|見て|確認して)(み)?るね[！!。]?\s*$")))
+
+
+def incomplete_reason(text: str | None) -> str | None:
+    """評価できない答えなら理由、できるなら None。"""
+    if not text or not text.strip():
+        return "答えが無い"
+    for name, pat in INCOMPLETE:
+        if pat.search(text.strip()):
+            return name
+    return None                     # 口調・距離感・説明の粒度・判断・約束・記憶の正確さ
 PHONE_RE = re.compile(r"^- \[([A-Za-z][A-Za-z0-9_]*)-([A-Z])\] (" + "|".join(AXES_V2) + r"|メモ)：[ \t]*(.*)$")
 
 
-def phone_sheet(blind_dir: Path, rubric_text: str, mask=None) -> str:
+def phone_sheet(blind_dir: Path, rubric_text: str, mask=None, applicable: dict | None = None) -> str:
     """blind.md（記号だけ・名乗りは伏せ済み）から、iPhone で書きやすい用紙を作る。key.json と checks.tsv は使わない。"""
     t = (Path(blind_dir) / "blind.md").read_text(encoding="utf-8")
     md = ["# 人格評価の採点用紙（伏せた 24 回答）", "",
           "> [!info] 書き方",
-          "> 各答えの下の軸に **0・1・2** を 1 つ書く（関係しない軸は空のまま）。メモは自由に",
+          "> 各答えの下の軸に **0・1・2** を 1 つ書く。その問いで見ない軸には、はじめから **対象外** と書いてある（変えてよい）",
+          "> 答えが壊れていて評価できない軸は **×**。点（0・1・2）・対象外・× は別々に数える。メモは自由に",
           "> どちらがどの条件の答えかは、採点が終わるまで伏せてある。書けたら「採点した」と一言",
           "> るかは本文を開かず、数とメモの有る無しだけをスクリプトで読む", "",
           "## 採点基準（v2・変えていない）", "", rubric_text.strip(), ""]
@@ -151,7 +168,9 @@ def phone_sheet(blind_dir: Path, rubric_text: str, mask=None) -> str:
         for lab, body in re.findall(r"### 答え ([A-Z])\n\n```text\n(.*?)\n```\n", part, re.S):
             body = mask(body) if mask else body
             md += [f"### 答え {lab}", "", "```text", body, "```", ""]
-            md += [f"- [{qid}-{lab}] {ax}：" for ax in AXES_V2] + [f"- [{qid}-{lab}] メモ：", ""]
+            app = (applicable or {}).get(qid)
+            md += [f"- [{qid}-{lab}] {ax}：" + ("" if app is None or ax in app else NOT_APPLICABLE) for ax in AXES_V2]
+            md += [f"- [{qid}-{lab}] メモ：", ""]
     return "\n".join(md) + "\n"
 
 
@@ -167,8 +186,10 @@ def grades_from_phone(md_path: Path, blind_dir: Path) -> dict:
         r = rows.setdefault((q, lab), {})
         if ax == "メモ":
             r["メモ"] = val.replace("\t", " ")
-        elif val in ("0", "1", "2", ""):
+        elif val in ("0", "1", "2", "", NOT_APPLICABLE):
             r[ax] = val
+        elif val in (NOT_GRADABLE, "✕", "x", "X", "評価不能"):
+            r[ax] = NOT_GRADABLE
         else:
             bad += 1
             r[ax] = ""
@@ -181,6 +202,9 @@ def grades_from_phone(md_path: Path, blind_dir: Path) -> dict:
     tmp.unlink(missing_ok=True)
     _write_private(tmp, "\n".join(lines) + "\n")
     os.replace(tmp, out)
-    filled = sum(1 for r in rows.values() for ax in AXES_V2 if r.get(ax))
-    return {"答え": len(rows), "点の入った欄": filled, "読めない点": bad,
+    filled = sum(1 for r in rows.values() for ax in AXES_V2 if r.get(ax) in ("0", "1", "2"))
+    return {"答え": len(rows), "点の入った欄": filled,
+            "対象外": sum(1 for r in rows.values() for ax in AXES_V2 if r.get(ax) == NOT_APPLICABLE),
+            "評価不能（×）": sum(1 for r in rows.values() for ax in AXES_V2 if r.get(ax) == NOT_GRADABLE),
+            "空の欄": sum(1 for r in rows.values() for ax in AXES_V2 if not r.get(ax)), "読めない点": bad,
             "メモのある答え": sum(1 for r in rows.values() if r.get("メモ"))}

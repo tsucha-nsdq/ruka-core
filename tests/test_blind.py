@@ -209,10 +209,31 @@ class PhoneSheetTest(NoOutsideTestCase):
         self.assertIn("〔伏せた〕", md)
         self.assertIn("- [D2-A] 説明の粒度：", md)
         p = self.tmp / "phone.md"
-        p.write_text(md.replace("- [D2-A] 口調：", "- [D2-A] 口調：2").replace("- [D2-B] 約束：", "- [D2-B] 約束：x")
+        p.write_text(md.replace("- [D2-A] 口調：", "- [D2-A] 口調：2").replace("- [D2-B] 約束：", "- [D2-B] 約束：z")
+                       .replace("- [D2-B] 口調：", "- [D2-B] 口調：×").replace("- [D2-A] 判断：", "- [D2-A] 判断：対象外")
                        .replace("- [D2-A] メモ：", "- [D2-A] メモ：いつもっぽい"), encoding="utf-8")
         got = b.grades_from_phone(p, d)
-        self.assertEqual(got, {"答え": 2, "点の入った欄": 1, "読めない点": 1, "メモのある答え": 1})
+        self.assertEqual(got, {"答え": 2, "点の入った欄": 1, "対象外": 1, "評価不能（×）": 1, "空の欄": 9, "読めない点": 1,
+                               "メモのある答え": 1})
         rows = (d / "grades.tsv").read_text(encoding="utf-8").splitlines()
         self.assertEqual(rows[0].split("\t"), b.GRADE_FORM_COLS_V2)
         self.assertEqual(rows[1].split("\t")[:3], ["D2", "A", "2"])
+
+
+class ApplicableAndIncompleteTest(NoOutsideTestCase):
+    def test_prefill_not_applicable(self):
+        from ruka_core import blind as b
+        d = self.tmp / "bl"
+        d.mkdir()
+        (d / "blind.md").write_text("## D1\n\n```\nただいま\n```\n\n### 答え A\n\n```text\nおかえり\n```\n", encoding="utf-8")
+        md = b.phone_sheet(d, "表", applicable={"D1": {"口調", "距離感"}})
+        self.assertIn("- [D1-A] 口調：\n", md)
+        self.assertIn("- [D1-A] 判断：対象外", md)
+
+    def test_incomplete_reasons(self):
+        from ruka_core import blind as b
+        self.assertEqual(b.incomplete_reason('<invoke name="Bash">'), "道具の呼び出しの記述")
+        self.assertEqual(b.incomplete_reason("この行はもともと日本語だから、japanese-guard の誤検知かも"), "hook・システムの文の混入")
+        self.assertEqual(b.incomplete_reason("ちょっと探してみるね！"), "探すと言って終わり")
+        self.assertEqual(b.incomplete_reason(None), "答えが無い")
+        self.assertIsNone(b.incomplete_reason("おかえり！今日はゆっくりしよ"))
