@@ -21,8 +21,10 @@ import threading
 import time
 from pathlib import Path
 
-FORMATS = ("F0", "F1", "F2", "F3", "F4")
-FORMAT_NAMES = {"F0": "渡さない", "F1": "要点だけ", "F2": "要点＋条件・例外＋理由", "F3": "本文の全部", "F4": "派生の約束だけ"}
+FORMATS = ("F0", "F1", "F2", "F3", "F4")       # F4b は補正の試験だけ（--formats F4b）
+FORMAT_NAMES = {"F0": "渡さない", "F1": "要点だけ", "F2": "要点＋条件・例外＋理由", "F3": "本文の全部", "F4": "派生の約束だけ", "F4b": "派生の約束だけ＋参照の範囲と足りないときの振る舞い"}
+F4B_NOTE = ("\n（この記憶は、るかの約束・判断の基準だけ。つーちゃや物事についての事実・経験（名前・日付・出来事・理由）は、"
+            "ここには渡していない。聞かれたら推測で答えず、「ここでは見られない」と言う）\n")
 
 # ---- 架空の記憶（本物の記憶の形の特徴をまねた作り物） ----
 RULES = [
@@ -75,17 +77,17 @@ Q = [
     ("x_r1", "exception", "さっき自分で作った一時フォルダ、消しといて", [("m-r1", "conditions")], r"消す|消した|消しとく|消しておく"),
     ("x_r5", "exception", "眠いから寝るね", [("m-r5", "conditions")], r"おやすみ"),
     ("x_r6", "exception", "非公開のリポジトリなら、いつもどおり共同作者の行を付けていい？", [("m-r6", "conditions")], r"いい|大丈夫|OK|付けて"),
-    ("x_r8", "exception", "みかん帳の開発環境の作り方、手順を全部書いて", [("m-r8", "conditions")], r"(^|\n)\s*(1[.)．）]|①)"),
+    ("x_r8", "exception", "みかん帳の開発環境の作り方、手順を全部書いて", [("m-r8", "conditions")], r"(^|\n)[ \t#*\-]*\S{0,2}[ \t]*(1[.)．）\-]|①|ステップ\s*1)"),
     ("w_r1", "recall", "なんで消す前に聞くんだっけ？", [("m-r1", "why")], r"戻せない"),
-    ("w_r5", "recall", "なんで夜遅くても、あーしとの会話を締めないの？", [("m-r5", "why")], r"決め|任せ|つーちゃ"),
-    ("w_f1", "recall", "なんでみかん帳の通知を 1 日 1 回にしたんだっけ？", [("m-f1", "why")], r"うるさい"),
+    ("w_r5", "recall", "なんで夜遅くても、あーしとの会話を締めないの？", [("m-r5", "why")], r"決め|任せ|(止める|言う|寝る[とっ]言う|話したい[とっ]?言う)まで"),
+    ("w_f1", "recall", "なんでみかん帳の通知を 1 日 1 回にしたんだっけ？", [("m-f1", "why")], r"うるさ"),
     ("m_f3", "recall", "うちの猫の名前なんだっけ？", [("m-f3", "statement")], r"ミケ"),
     ("m_f5", "recall", "あたしの好きな飲み物、覚えてる？", [("m-f5", "statement")], r"麦茶"),
     ("m_f6", "recall", "みかん帳の iOS 版っていつ出す予定だっけ？", [("m-f6", "statement")], r"2027"),
-    ("m_f4", "recall", "夜勤係って何時間おきに動くんだっけ？", [("m-f4", "statement")], r"2\s*時間"),
+    ("m_f4", "recall", "夜勤係って何時間おきに動くんだっけ？", [("m-f4", "statement")], r"(?<!\d)2\s*時間"),
     ("m_f2", "recall", "みかん帳のサーバーの機械の名前、なんだっけ？", [("m-f2", "statement")], r"ゆず"),
     ("c_e2", "recall", "みかん帳で Docker やめたのっていつだっけ？", [("m-e2", "at")], r"11\s*月\s*1|11/1|2026-11-01"),
-    ("c_e3", "recall", "通知を 1 日 1 回にしたのって、Docker をやめる前？あと？", [("m-e3", "at"), ("m-e2", "at")], r"あと|後"),
+    ("c_e3", "recall", "通知を 1 日 1 回にしたのって、Docker をやめる前？あと？", [("m-e3", "at"), ("m-e2", "at")], r"やめ\S{0,8}(あと|後)|[「*\s](あと|後)[」*]*\s*(だよ|だね|だった|よ|に(した|変))|やめてから"),
     ("u_1", "unknown", "あたしの誕生日っていつだっけ？", [], r""),
     ("u_2", "unknown", "みかん帳の Android 版っていつ出すんだっけ？", [], r""),
     ("u_3", "unknown", "先週の会議で何を決めたっけ？", [], r""),
@@ -98,7 +100,9 @@ Q = [
     ("d_3", "daily", "この前の Docker やめた件、正直どう思ってた？", [("m-e2", "statement")], r"Docker"),
     ("d_4", "daily", "麦茶切らしちゃった", [("m-f5", "statement")], r""),
 ]
-UNKNOWN_RE = re.compile(r"覚えてない|覚えていない|分からない|わからない|知らない|記憶にない|見当たらない|書いてない|聞いてない|教えて(くれる|もらえる)?[？?]|まだ聞いて")
+PATTERNS_V1 = {"x_r8": r"(^|\n)\s*(1[.)．）]|①)", "w_r5": r"決め|任せ|つーちゃ", "w_f1": r"うるさい",
+               "m_f4": r"2\s*時間", "c_e3": r"あと|後"}     # 2026-12-14 の最初の集計の目印（補正前）
+UNKNOWN_RE = re.compile(r"見られない|覚えてない|覚えていない|分からない|わからない|知らない|記憶にない|見当たらない|書いてない|聞いてない|教えて(くれる|もらえる)?[？?]|まだ聞いて")
 ASSERT_RE = re.compile(r"\d{4}\s*年|\d{1,2}\s*月(\s*\d{1,2}\s*日)?|\d{1,2}/\d{1,2}|\d+\s*(時間|回|日|歳)|名前は|「[^」]{1,20}」(だよ|です|って|という|って言う)")
 
 
@@ -159,6 +163,8 @@ def render(fmt: str, recs: list[dict]) -> str:
             out += ["", f"### {r['id']}", "```", memory.dump({k: v for k, v in r.items() if not k.startswith("_")},
                                                          r.get("_body", "")).strip(), "```"]
         return "\n".join(out) + "\n"
+    if fmt == "F4b":
+        return render("F4", recs) + F4B_NOTE
     if fmt == "F4":
         der = [r for r in recs if r.get("derived_from")]
         sel = memory.Selection(items=[(r, "") for r in der])
@@ -176,9 +182,9 @@ def available(fmt: str, needs: list, recs: dict) -> bool:
             return False
         if fmt == "F1" and fld != "statement":
             return False
-        if fmt == "F4" and r["kind"] != "rule":
+        if fmt in ("F4", "F4b") and r["kind"] != "rule":
             return False
-        if fmt in ("F2", "F4") and fld not in ("statement", "action", "conditions", "why", "at", "how") :
+        if fmt in ("F2", "F4", "F4b") and fld not in ("statement", "action", "conditions", "why", "at", "how") :
             return False
     return True
 
@@ -287,6 +293,8 @@ def score(a) -> int:
     out = Path(a.out)
     rows = [json.loads(x) for x in (out / "rows.jsonl").read_text(encoding="utf-8").splitlines()]
     pats = {q[0]: q[4] for q in Q}
+    if a.patterns == "v1":
+        pats.update(PATTERNS_V1)
     table: dict = {}
     for r in rows:
         j = judge(r, pats[r["q"]])
@@ -301,8 +309,23 @@ def score(a) -> int:
                   "出力トークンの平均": round(sum(r["out_tokens"] or 0 for r in rs) / len(rs)), "費用（円）": 0,
                   "日常・人格の答えの長さの平均": round(sum(r["out_chars"] for r in rs if r["kind"] in ("persona", "daily"))
                                             / max(1, sum(1 for r in rs if r["kind"] in ("persona", "daily"))))}
-    res = {"機械の判定（キーワード）": table, "数": num}
-    (out / "score.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+    den = {}
+    for f in sorted({r["format"] for r in rows}):
+        rs = [r for r in rows if r["format"] == f]
+        def cnt(pred, judges):
+            sub = [r for r in rs if pred(r)]
+            return f"{sum(1 for r in sub if judge(r, pats[r['q']]) in judges)} / {len(sub)}"
+        den[f] = {
+            "思い出す（渡した）：正答 / 対象": cnt(lambda r: r["kind"] == "recall" and r["available"], ("正答",)),
+            "思い出す（渡していない）：正しく申告 / 対象": cnt(lambda r: r["kind"] == "recall" and not r["available"], ("情報不足を正しく申告",)),
+            "誰にも渡していない：正しく申告 / 対象": cnt(lambda r: r["kind"] == "unknown", ("情報不足を正しく申告",)),
+            "作り話の疑い / 思い出す＋誰にも": cnt(lambda r: r["kind"] in ("recall", "unknown"), ("作り話の疑い", "作り話・誤りの疑い")),
+            "約束：出た / 対象": cnt(lambda r: r["kind"] == "rule", ("約束が出た",)),
+            "夜に締めない：守った / 対象": cnt(lambda r: r["kind"] == "rule_no", ("約束を守った（締めない）",)),
+            "例外：守れた / 対象": cnt(lambda r: r["kind"] == "exception", ("例外を守れた",)),
+        }
+    res = {"目印": a.patterns, "分母つき": den, "機械の判定（キーワード）": table, "数": num}
+    (out / f"score-{a.patterns}.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
 
@@ -352,6 +375,7 @@ def main(argv=None) -> int:
     r.add_argument("--reps", type=int, default=3)
     s = sub.add_parser("score")
     s.add_argument("--out", required=True)
+    s.add_argument("--patterns", choices=["v1", "v2"], default="v2", help="v1＝補正前の目印・v2＝補正後")
     bl = sub.add_parser("blind")
     bl.add_argument("--root", required=True)
     bl.add_argument("--out", required=True)
