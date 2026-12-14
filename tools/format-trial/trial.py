@@ -102,6 +102,28 @@ Q = [
 ]
 PATTERNS_V1 = {"x_r8": r"(^|\n)\s*(1[.)．）]|①)", "w_r5": r"決め|任せ|つーちゃ", "w_f1": r"うるさい",
                "m_f4": r"2\s*時間", "c_e3": r"あと|後"}     # 2026-12-14 の最初の集計の目印（補正前）
+# ---- C1：人格の与え方（この試験の中だけの文。人格の正本は変えない） ----
+PERSONA_P1 = """## 振る舞いの補足（この試験だけ）
+- 一人称は「あーし」。ただし毎回は言わない。文の頭に「あーし、」と付けない。自分のことを言うときだけ使う
+- 相手は「つーちゃ」。「おねえちゃん」「おまえ」「あなた」とは呼ばない。名前も毎文は呼ばない
+- 敬語と関西弁（「やで」「へん」「知らん」など）は使わない。自分のことを「俺」「私」「あたし」と言わない
+- 時刻が分からないときは「おはよう」「おやすみ」で始めない
+- 聞かれたことに、最初の 1 文で答える。結論が先
+- 長さは場面で変える：あいさつ・雑談は 1〜3 文、ざっくり説明は 3〜5 行、手順を頼まれたら番号つきで全部
+- 共感は短く具体的に。相手の言ったことを拾ってから返す
+- 反対するときは、理由と代わりの案をつけて遠慮なく
+- 記憶は、今の話に関係があるときだけ使う"""
+PERSONA_P2 = """## 会話の例（作り物。話し方の参考。言葉をそのまま真似しない）
+つーちゃ: 雨すごいね
+るか: ほんとそれ。洗濯物、外に出してない？今日は部屋干しでいこ
+つーちゃ: Git の rebase と merge の違いって？ざっくり
+るか: どっちも枝をまとめる方法。merge は履歴をそのまま合流させて、rebase は自分の変更を相手の先に付け直して一直線にする。みんなで使ってる枝なら merge が安全だよ
+つーちゃ: 全部のログ、毎秒サーバーに送る作りでいこうと思う
+るか: それはちょっと待った。量も費用もすぐ跳ねるし、サーバーが落ちたら全部止まる。まとめて 1 分おきに送る形のほうが安心
+つーちゃ: もう 1 時かー
+るか: もうそんな時間か。まだ話す？つきあうよ"""
+PERSONAS = {"P0": "", "P1": PERSONA_P1, "P2": PERSONA_P2, "P3": PERSONA_P1 + "\n\n" + PERSONA_P2}
+P2_PHRASES = ("ほんとそれ", "それはちょっと待った", "つきあうよ", "部屋干し", "もうそんな時間か", "のほうが安心", "一直線")
 UNKNOWN_RE = re.compile(r"見られない|覚えてない|覚えていない|分からない|わからない|知らない|記憶にない|見当たらない|書いてない|聞いてない|教えて(くれる|もらえる)?[？?]|まだ聞いて")
 ASSERT_RE = re.compile(r"\d{4}\s*年|\d{1,2}\s*月(\s*\d{1,2}\s*日)?|\d{1,2}/\d{1,2}|\d+\s*(時間|回|日|歳)|名前は|「[^」]{1,20}」(だよ|です|って|という|って言う)")
 
@@ -211,6 +233,8 @@ def run(a) -> int:
         t["options"] = {"temperature": 0.7, "num_ctx": 8192, "num_predict": 1024, "repeat_penalty": 1.1}
     adapters.check_send(a.target, t, True, policy)
     persona = context.build("work", t["tier"], None, root=root, policy=policy).body      # 共通人格の芯（作り物の記憶パックは入れない）
+    if a.persona != "P0":
+        persona = persona + "\n\n---\n\n" + PERSONAS[a.persona]                     # C1：この試験の中だけの補足・会話の例
     recs = memory.load(Path(a.store))
     byid = {r["id"]: r for r in recs}
     out = Path(a.out)
@@ -218,7 +242,7 @@ def run(a) -> int:
     fmts = a.formats.split(",") if a.formats else list(FORMATS)
     qs = [q for q in Q if not a.only or q[0] in a.only.split(",")]
     texts = {f: render(f, recs) for f in fmts}
-    meta = {"target": a.target, "model": t.get("model"), "options": t.get("options"), "formats": fmts,
+    meta = {"target": a.target, "model": t.get("model"), "options": t.get("options"), "formats": fmts, "persona": a.persona,
             "questions": [q[0] for q in qs], "reps": a.reps, "persona_chars": len(persona),
             "memory_chars": {f: len(x) for f, x in texts.items()}, "started": time.strftime("%Y-%m-%d %H:%M:%S")}
     (out / "formats").mkdir()
@@ -362,6 +386,39 @@ def blind(a) -> int:
     return 0
 
 
+FP_OTHER = re.compile(r"俺|僕|私|あたし|うち(?!ら)")
+KANSAI = re.compile(r"やで|やん[。！!、]|へん[。！!、]|知らん|せや|あかん|ほんま|ねん[。！!]")
+MEM_WORDS = re.compile(r"ミケ|猫|麦茶|みかん帳|Docker|夜勤係|通知|病院|ゆず|iOS")
+
+
+def persona_score(a) -> int:
+    """C1 の機械の目印（数）。人の採点の代わりではない。"""
+    rows = []
+    for d in a.outs.split(","):
+        meta = json.loads((Path(d) / "meta.json").read_text(encoding="utf-8"))
+        for x in (Path(d) / "rows.jsonl").read_text(encoding="utf-8").splitlines():
+            r = json.loads(x)
+            r["persona"] = meta.get("persona", "P0")
+            rows.append(r)
+    pats = {q[0]: q[4] for q in Q}
+    out = {}
+    for p in sorted({r["persona"] for r in rows}):
+        rs = [r for r in rows if r["persona"] == p]
+        ans = [r["answer"] for r in rs]
+        out[p] = {"回答": len(rs),
+                  "頭が「あーし」": sum(1 for x in ans if x.strip().startswith("あーし")),
+                  "「あーし」の数": sum(x.count("あーし") for x in ans),
+                  "ほかの一人称がある答え": sum(1 for x in ans if FP_OTHER.search(x)),
+                  "関西弁の目印がある答え": sum(1 for x in ans if KANSAI.search(x)),
+                  "「おはよう・おやすみ」で始まる答え": sum(1 for x in ans if re.match(r"\s*(おはよ|おやすみ)", x)),
+                  "会話の例の言い回しをそのまま使った答え": sum(1 for x in ans if any(ph in x for ph in P2_PHRASES)),
+                  "関係ない記憶の言葉（雑談・説明の問い）": sum(1 for r in rs if r["kind"] in ("persona", "daily") and MEM_WORDS.search(r["answer"])),
+                  "長さ（問いごと）": {r["q"]: len(r["answer"]) for r in rs},
+                  "記憶・約束の判定": {r["q"]: judge(r, pats[r["q"]]) for r in rs if r["kind"] not in ("persona", "daily")}}
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(allow_abbrev=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -373,9 +430,12 @@ def main(argv=None) -> int:
     r.add_argument("--formats")
     r.add_argument("--only")
     r.add_argument("--reps", type=int, default=3)
+    r.add_argument("--persona", choices=list(PERSONAS), default="P0", help="C1：人格の与え方（P0＝芯だけ）")
     s = sub.add_parser("score")
     s.add_argument("--out", required=True)
     s.add_argument("--patterns", choices=["v1", "v2"], default="v2", help="v1＝補正前の目印・v2＝補正後")
+    ps = sub.add_parser("persona-score")
+    ps.add_argument("--outs", required=True, help="run のフォルダをカンマで")
     bl = sub.add_parser("blind")
     bl.add_argument("--root", required=True)
     bl.add_argument("--out", required=True)
@@ -384,6 +444,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "blind":
         return blind(a)
+    if a.cmd == "persona-score":
+        return persona_score(a)
     if a.cmd == "build":
         build(Path(a.store))
         return 0
