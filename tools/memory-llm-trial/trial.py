@@ -213,6 +213,35 @@ def cmd_gold_sheet(a) -> int:
     return 0
 
 
+MARKS = {"行": "行動", "条": "条件・例外", "理": "理由", "経": "経験", "参": "参照", "他": "その他"}
+
+
+def cmd_gold_from_md(a) -> int:
+    """iPhone で書いた用紙（「- [R1-3] 本文」の次の行の「印：X」）から、記号・行・印だけを読んで gold.tsv にする。本文は読まない・出さない。"""
+    rows, cur, bad = [], None, 0
+    for line in Path(a.md).read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^- \[(R\d+)-(\d+)\]", line)
+        if m:
+            cur = (m.group(1), int(m.group(2)))
+            continue
+        m = re.match(r"^\s+- 印：\s*(\S?)", line)
+        if m and cur:
+            mark = m.group(1)
+            if mark and mark not in MARKS:
+                bad += 1
+            rows.append(f"{cur[0]}\t{cur[1]}\t{MARKS.get(mark, '')}")
+            cur = None
+    out = Path(a.out) / "gold.tsv"
+    tmp = out.with_name("gold.tsv.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("記号\t行\t正しい印\n" + "\n".join(rows) + "\n")
+    os.replace(tmp, out)
+    filled = sum(1 for r in rows if r.split("\t")[2])
+    print(f"読んだ行 {len(rows)}・印あり {filled}・読めない印 {bad}")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(allow_abbrev=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -224,8 +253,11 @@ def main(argv=None) -> int:
     for n in ("compare", "gold-sheet"):
         s = sub.add_parser(n)
         s.add_argument("--out", required=True)
+    g = sub.add_parser("gold-from-md")
+    g.add_argument("--md", required=True)
+    g.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    return {"run": cmd_run, "compare": cmd_compare, "gold-sheet": cmd_gold_sheet}[a.cmd](a)
+    return {"run": cmd_run, "compare": cmd_compare, "gold-sheet": cmd_gold_sheet, "gold-from-md": cmd_gold_from_md}[a.cmd](a)
 
 
 if __name__ == "__main__":

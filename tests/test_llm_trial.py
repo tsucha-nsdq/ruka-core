@@ -39,3 +39,18 @@ class EvaluateTest(NoOutsideTestCase):
         r = trial.evaluate(self.rec({"why": "秘密の理由", "conditions": [{"line": 2, "text": "ただし"}]}), set(), None)
         self.assertNotIn("秘密の理由", json.dumps(r, ensure_ascii=False))
         self.assertNotIn("一時フォルダ", json.dumps(r, ensure_ascii=False))
+
+
+class GoldFromMdTest(NoOutsideTestCase):
+    def test_reads_marks_only(self):
+        md = self.tmp / "g.md"
+        md.write_text("# x\n\n## R1\n\n- [R1-1] 作り物の本文\n    - 印：行\n- [R1-2] 作り物\n    - 印：条\n- [R1-3] 作り物\n    - 印：\n- [R2-1] x\n    - 印：Z\n",
+                      encoding="utf-8")
+        import argparse, contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            trial.cmd_gold_from_md(argparse.Namespace(md=str(md), out=str(self.tmp)))
+        rows = (self.tmp / "gold.tsv").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(rows[1:], ["R1\t1\t行動", "R1\t2\t条件・例外", "R1\t3\t", "R2\t1\t"])
+        self.assertIn("読めない印 1", buf.getvalue())
+        self.assertNotIn("作り物", buf.getvalue())
