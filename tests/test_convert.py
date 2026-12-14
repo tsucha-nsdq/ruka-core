@@ -140,3 +140,35 @@ class ConvertTest(NoOutsideTestCase):
             self.assertEqual(convertcli.main(["--src", str(self.src), "--out", str(self.src / "x")]), 1)
             self.assertEqual(convertcli.main(["--src", str(self.src),
                                               "--out", str(convertcli.VAULT / "zz-should-not-exist")]), 1)
+
+
+class Stage15ConvertTest(NoOutsideTestCase):
+    """段 1.5：リンク・事実の理由と使い方・約束の条件・引用・経験の候補を持てる。"""
+
+    def test_new_fields(self):
+        src = self.tmp / "m"
+        src.mkdir()
+        (src / "feedback-a.md").write_text(FB, encoding="utf-8")
+        (src / "proj.md").write_text("""---
+name: proj
+description: 作り物のプロジェクト
+metadata:
+  type: project
+---
+
+- 2026-10-01 始めた
+- 2026-11-01 「Docker はやめよう」と決めた
+- 2026-12-01 iOS 版を出した
+関連は [[feedback-a]]。
+
+**Why:** 作り物の理由
+**How to apply:** 作り物の使い方
+""", encoding="utf-8")
+        res = {r["source"]["ref"]: r for r in convert.run(src)["results"]}
+        fb, pj = res["feedback-a.md"], res["proj.md"]
+        self.assertEqual(fb["record"]["conditions"], ["ただし一時フォルダ（自分で作ったもの）は聞かずに消してよい。"])
+        self.assertEqual(pj["record"]["links"], ["feedback-a"])
+        self.assertEqual((pj["record"]["why"], pj["record"]["how"]), ("作り物の理由", "作り物の使い方"))
+        self.assertEqual(pj["record"]["refs"][0]["quote"], "Docker はやめよう")
+        self.assertEqual([e["at"] for e in pj["episodes"]], ["2026-10-01", "2026-11-01", "2026-12-01"])
+        self.assertEqual([e["follows"] for e in pj["episodes"]], [None, 0, 1])

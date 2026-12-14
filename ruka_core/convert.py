@@ -32,7 +32,14 @@ DATE_RE = re.compile(r"(20\d{2})-(\d{2})-(\d{2})")
 WHY_RE = re.compile(r"^\*\*Why:\*\*\s*(.+)$", re.M)
 HOW_RE = re.compile(r"^\*\*How to apply:\*\*\s*(.+)$", re.M)
 LINK_RE = re.compile(r"\[\[([^\]|#]+)")
-MIXED_LINES = 30          # これより長い project は、中身が混ざっている見込み（人が分ける）
+MIXED_LINES = 30
+COND_RE = re.compile(r"ただし|以外|場合は|ときだけ|のときは|除いて|例外|に限り|に限って")
+QUOTE_RE = re.compile(r"「([^「」]{2,80})」")
+DATED_LINE_RE = re.compile(r"^\s*[-*]?\s*(?:\*\*)?(20\d{2}-\d{2}-\d{2})(?:\*\*)?[^\n]*$", re.M)
+
+
+def _sentences(text: str) -> list[str]:
+    return [x.strip() for x in re.split(r"(?<=[。！？])|\n", text) if x.strip()]          # これより長い project は、中身が混ざっている見込み（人が分ける）
 
 
 def sha256(text: str) -> str:
@@ -99,6 +106,15 @@ def convert_one(name: str, text: str) -> dict:
         rec["why"] = why.group(1).strip()
     if how:
         rec["how_to_apply"] = how.group(1).strip()
+        if kind == "fact":
+            rec["how"] = rec["how_to_apply"]                    # 段 1.5：事実にも使い方（適用の場面の文）
+    links = sorted(set(LINK_RE.findall(body)))
+    if links:
+        rec["links"] = links                                     # 段 1.5：記憶の間のリンク（元の名前のまま）
+    quotes = QUOTE_RE.findall(body)
+    if quotes:
+        rec["refs"] = [{"ref": name, "quote": q} for q in quotes[:5]]   # 段 1.5：原文への参照（引用は 5 つまで。全部は本文にある）
+    conds = [x for x in _sentences(body) if COND_RE.search(x) and not x.startswith("**Why")]
     out.update({"record": rec, "body": body, "dates": dates, "links": sorted(set(LINK_RE.findall(body))),
                 "lines": len(lines)})
     flags = out["flags"]
@@ -128,6 +144,9 @@ def convert_one(name: str, text: str) -> dict:
         rec["scene"] = []
         rec["action"] = rec.get("how_to_apply", "")
         rec["check"] = ""
+        if conds:
+            rec["conditions"] = conds                            # 条件・例外の候補（人が確かめる。全部入れて省かない）
+            flags.append(f"条件・例外の候補 {len(conds)} 文（人が確かめる）")
     elif typ == "project":
         n_ep = len(dates)
         if len(lines) > MIXED_LINES or n_ep >= 3:
@@ -139,6 +158,10 @@ def convert_one(name: str, text: str) -> dict:
                 out["reasons"].append("旗がある")
         rec["valid_until"] = None
         flags.append("プロジェクトの状態は変わりやすい（期限・確かめた日が要る。元には無い）")
+        eps = [m.group(0).strip() for m in DATED_LINE_RE.finditer(body)]
+        if eps:                                                  # 段 1.5：日付で始まる行を経験の候補に（時系列のつながりつき）
+            out["episodes"] = [{"at": DATE_RE.search(e).group(0), "text": e,
+                                "follows": i - 1 if i else None} for i, e in enumerate(eps)]
     else:                                              # user・reference
         out["verdict"] = "human" if any(not f.startswith("具体の値") for f in flags) else "auto"
         if out["verdict"] == "human":
@@ -209,6 +232,15 @@ def run(src_dir: Path) -> dict:
     summary["索引との食い違い"] = len(mism)
     summary["古い決定を含む"] = sum(any(f.startswith("古い決定") for f in r["flags"]) for r in results)
     summary["訂正の関係"] = sum(any(f.startswith("訂正") for f in r["flags"]) for r in results)
+    recs = [r["record"] for r in results if r.get("record")]
+    summary["段 1.5 で持てるようになったもの"] = {
+        "リンクを持つ記憶": sum(1 for r in recs if r.get("links")), "リンクの本数": sum(len(r.get("links", [])) for r in recs),
+        "事実の理由": sum(1 for r in recs if r["kind"] == "fact" and r.get("why")),
+        "事実の使い方": sum(1 for r in recs if r["kind"] == "fact" and r.get("how")),
+        "約束の条件・例外の候補": sum(1 for r in recs if r.get("conditions")),
+        "原文への参照（引用）": sum(1 for r in recs if r.get("refs")),
+        "経験の候補を出せた記憶": sum(1 for r in results if r.get("episodes")),
+        "経験の候補の数": sum(len(r.get("episodes", [])) for r in results)}
     out = {"summary": summary, "results": results, "relations": rel, "index": mism,
            "input_sha256": sha256("".join(r["source"]["sha256"] for r in results))}
     out["output_sha256"] = sha256(json.dumps(out, ensure_ascii=False, sort_keys=True))

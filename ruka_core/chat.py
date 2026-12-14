@@ -117,7 +117,8 @@ def _locked(session_id: str):
 
 def new_session(session_id: str, role: str = "work", target: str = "mock", tier: str = "T2",
                 max_context: int = DEFAULT_MAX_CONTEXT, root: Path = context.ROOT,
-                project: str | None = None, hub: Path | None = None, memory_store: Path | None = None) -> dict:
+                project: str | None = None, hub: Path | None = None, memory_store: Path | None = None,
+                memory_bundle: str | None = None) -> dict:
     d = session_dir(session_id)
     policy = context.load_policy(root)
     _target(policy, target)
@@ -145,6 +146,8 @@ def new_session(session_id: str, role: str = "work", target: str = "mock", tier:
     if memory_store is not None:
         _check_store(Path(memory_store))
         info["memory_store"] = str(Path(memory_store).resolve())
+        if memory_bundle:
+            info["memory_bundle"] = memory_bundle                  # 派生の記憶の共有の組（人が承認したもの。1 つだけ）
     _write_json(d / "session.json", info)
     write_private(d / "messages.jsonl", "")
     _render(session_id, info, [])
@@ -279,7 +282,7 @@ def _say(session_id: str, text: str, target: str | None, send: bool, allow_drop:
     sel = None
     if store is not None:
         try:
-            sel = memory.select(store, tgt.get("tier", info["tier"]), text, policy)
+            sel = memory.select(store, tgt.get("tier", info["tier"]), text, policy, bundle=info.get("memory_bundle"))
         except memory.MemoryError as e:
             raise ChatError(f"記憶が読めない：{e}")
         if sel.held:
