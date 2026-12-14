@@ -227,6 +227,8 @@ class CommandAdapter:
                 req = {"request_id": rid, "system": system, "user": user}
                 if self.target.get("eval_model"):           # eval-codex が許した一覧の中のモデル（R1-G）
                     req["model"] = self.target["eval_model"]
+                if self.target.get("eval_effort"):          # eval-codex が許した推論の強さ（R1-G の D・E）
+                    req["effort"] = self.target["eval_effort"]
                 if self.target.get("json_trace"):          # 実行したコマンドの記録も返してもらう（カナリア・L1 の判定のため）
                     req["trace"] = True
                 stdin = json.dumps(req, ensure_ascii=False)
@@ -314,6 +316,10 @@ def parse_eval_codex_json(out: str, model: str = "", rid: str = "") -> Reply:
     meta = {"依頼ID": rid}
     if isinstance(d.get("trace"), dict):                   # Codex が実際に動かしたコマンド（答えの文とは別の証拠）
         meta["trace"] = d["trace"]
+    if isinstance(d.get("usage"), dict):                   # 使用量（数だけ。推論のトークンを含む）
+        meta["usage"] = {k: v for k, v in d["usage"].items() if isinstance(v, int)}
+    if d.get("effort") in ("low", "high"):
+        meta["effort"] = d["effort"]
     return Reply(d["text"].strip(), d.get("model") or model, total_tokens=tok,
                  usage_note="eval-codex の報告", meta=meta)
 

@@ -27,7 +27,8 @@ import tempfile
 
 CODEX = "/opt/homebrew/bin/codex"
 MODEL = "gpt-6.2-sol"                              # 何も指定が無いときのモデル（今までどおり）
-MODELS = ("gpt-6.2-sol", "gpt-6.2-astra")          # 選んでよいモデル（2026-12-15 R1-G。これ以外は断る）。推論の強さは指定しない＝モデルの既定（どちらも low）
+MODELS = ("gpt-6.2-sol", "gpt-6.2-astra")          # 選んでよいモデル（2026-12-15 R1-G。これ以外は断る）
+EFFORTS = ("low", "high")                          # 選んでよい推論の強さ（2026-12-15 R1-G の D・E）。指定が無いときは何も付けない＝モデルの既定（どちらも low）
 MAX_INPUT = 64 * 1024
 TIMEOUT = 600
 RID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -97,7 +98,7 @@ def main(stdin=sys.stdin, run=subprocess.run) -> int:
         req = json.loads(raw)
     except ValueError:
         return fail("入力が JSON でない")
-    if not isinstance(req, dict) or set(req) - {"request_id", "system", "user", "trace", "model"}:
+    if not isinstance(req, dict) or set(req) - {"request_id", "system", "user", "trace", "model", "effort"}:
         return fail("入力の項目が違う")
     rid, system, user = req.get("request_id"), req.get("system", ""), req.get("user")
     if not isinstance(rid, str) or not RID.fullmatch(rid):
@@ -107,6 +108,9 @@ def main(stdin=sys.stdin, run=subprocess.run) -> int:
     model = req.get("model", MODEL)
     if model not in MODELS:
         return fail("選べないモデル")
+    effort = req.get("effort")
+    if effort is not None and effort not in EFFORTS:
+        return fail("選べない推論の強さ")
     trace = req.get("trace", False)
     if not isinstance(trace, bool):
         return fail("trace は true か false")
@@ -117,7 +121,10 @@ def main(stdin=sys.stdin, run=subprocess.run) -> int:
         out = os.path.join(work, "answer.txt")
         prompt = (system + SEP + user) if system else user
         argv = [CODEX, "exec", "-m", model, "--ignore-user-config", "--ignore-rules", "-s", "read-only",
-                "--ephemeral", "--skip-git-repo-check", "--json", "-C", work, "-o", out, prompt]
+                "--ephemeral", "--skip-git-repo-check", "--json", "-C", work, "-o", out]
+        if effort is not None:
+            argv += ["-c", f"model_reasoning_effort={effort}"]
+        argv.append(prompt)
         try:
             r = run(argv, capture_output=True, text=True, timeout=TIMEOUT, cwd=work, env=clean_env(home, work),
                     stdin=subprocess.DEVNULL)
@@ -136,6 +143,10 @@ def main(stdin=sys.stdin, run=subprocess.run) -> int:
             n = sum(v for k, v in tr["usage"].items() if k in ("input_tokens", "output_tokens") and isinstance(v, int))
             tokens = n or None
         res = {"ok": True, "text": text, "model": model, "tokens": tokens, "request_id": rid}
+        if effort is not None:
+            res["effort"] = effort
+        if isinstance(tr["usage"], dict):              # 使用量（数だけ）。推論のトークンで high が効いたかを確かめる
+            res["usage"] = {k: v for k, v in tr["usage"].items() if isinstance(v, int)}
         if trace:
             res["trace"] = {"commands": tr["commands"], "event_types": tr["event_types"]}
         sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
