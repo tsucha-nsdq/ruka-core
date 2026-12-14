@@ -128,6 +128,11 @@ class ChatTest(NoOutsideTestCase):
         import inspect
         for fn in (chat.new_session, chat.say):
             self.assertNotIn("memory", inspect.signature(fn).parameters)
+        # 段 0 の記憶の置き場は作り物だけ（FICTIONAL の印が無ければ作らない）
+        store = self.tmp / "real-memory"
+        store.mkdir()
+        with self.assertRaises(chat.ChatError):
+            chat.new_session("x", memory_store=store)
         for argv in (["new", "x", "--memory", "f.md"], ["say", "s1", "a", "--memory", "f.md"]):
             with self.assertRaises(SystemExit):
                 chatcli.main(argv)

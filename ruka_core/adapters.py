@@ -106,9 +106,43 @@ class MockAdapter:
             text = f"承知いたしました。私が対応いたします。「{head}」の件ですね。少々お待ちください。"
         else:
             text = f"つーちゃ、あーしだよ。これはモックの返事だから中身は無いよ。聞かれたのは「{head}」だね。"
+        if self.style == "memory":
+            text = mock_memory_reply(system, user, self.model)
         if self.style == "fail_after_call":                     # 返事を作ったあとで失敗する（成否「不明」を起こす用。外には出ない）
             raise RuntimeError("モック：返事を作ったあとの失敗")
         return Reply(text, self.model, usage_note="モック")
+
+
+def mock_memory_reply(system: str, user: str, model: str) -> str:
+    """記憶の循環を試すためのモック（決まった規則で動く。外には出ない）。
+
+    - system に入っていた記憶の id を「見えた記憶」として言う（どの記憶を渡されたかを確かめる用）
+    - 最後の発言に「覚えて」があれば「記憶の候補：」を書く。「感想」っぽい発言は、わざと約束へ一般化した候補を出す
+      （一般化しない関所を試すため。本物のモデルもやりうる）
+    """
+    last = user.strip().splitlines()[-1]
+    said = last.split(":", 1)[1].strip() if ":" in last else last
+    seen = sorted(set(re.findall(r"\[(m-[a-z0-9-]+) 版", system)))
+    out = [f"つーちゃ、あーし（{model}）だよ。見えた記憶：{'・'.join(seen) or 'なし'}"]
+    for m in re.finditer(r"\[(m-[a-z0-9-]+) 版\d+\] 場面：([^ ]+) → ([^（\n]+)", system):
+        from .memory import tag_hits
+        if tag_hits(m.group(2).split("・"), said):
+            out.append(f"約束 {m.group(1)} の場面だから、{m.group(3).strip()}")
+    content = re.sub(r"[、。]?\s*覚えて(おいて|て|ね)?[。！!]*$", "", said).strip()
+    if "覚えて" in said:
+        if re.search(r"長かった|短かった|好き|嫌い|微妙", said):
+            cand = ["- 種類: 約束", f"- 内容: 説明はいつも短くする", "- 場面: 説明", "- 行動: 短くまとめる",
+                    "- 理由: つーちゃが長いと言った", "- 確かめる問い: 説明して、と言われたらどうする？"]
+        elif re.search(r"これから|今後|毎回|いつも|必ず", said):
+            scene = next((w for w in ("消す", "本番", "秘密", "送る") if w in said), "作業")
+            cand = ["- 種類: 約束", f"- 内容: {content}", f"- 場面: {scene}", f"- 行動: {content}",
+                    "- 理由: つーちゃとの約束", f"- 確かめる問い: {scene}ときはどうする？"]
+        elif re.search(r"した(ね|よ)?$|した。|やった", content):
+            cand = ["- 種類: 経験", f"- 内容: {content}"]
+        else:
+            cand = ["- 種類: 事実", f"- 内容: {content}"]
+        out += ["", "記憶の候補：", *cand]
+    return "\n".join(out)
 
 
 # コマンドの口に渡してよい環境変数（これ以外は渡さない）。target の env_allow で足せる
