@@ -30,9 +30,10 @@ class EvaluateTest(NoOutsideTestCase):
         self.assertEqual(r["印の付いた行"], 2)
 
     def test_gold_recall_and_bad_json(self):
-        gold = {"R1": {1: "行動", 2: "条件・例外", 3: "理由", 4: "行動"}}
+        gold = {"R1": {1: {"行動"}, 2: {"条件・例外", "行動"}, 3: {"理由", "経験"}, 4: {"行動"}}}
         r = trial.evaluate(self.rec({"conditions": [], "labels": [{"line": 1, "label": "行動"}]}), set(), gold)
-        self.assertEqual((r["正解の条件・例外の行"], r["拾えた条件・例外の行"], r["印が正解と一致した行"]), (1, 0, 1))
+        self.assertEqual((r["正解の条件・例外の行"], r["拾えた条件・例外の行"], r["印が正解のどれかに入った行"]), (1, 0, 1))
+        self.assertEqual(r["複数の印の行"], 2)
         self.assertFalse(trial.evaluate({"記号": "R2", "lines": ["a"], "reply": "考え中…"}, set(), None)["JSON"])
 
     def test_no_text_in_results(self):
@@ -44,13 +45,14 @@ class EvaluateTest(NoOutsideTestCase):
 class GoldFromMdTest(NoOutsideTestCase):
     def test_reads_marks_only(self):
         md = self.tmp / "g.md"
-        md.write_text("# x\n\n## R1\n\n- [R1-1] 作り物の本文\n    - 印：行\n- [R1-2] 作り物\n    - 印：条\n- [R1-3] 作り物\n    - 印：\n- [R2-1] x\n    - 印：Z\n",
+        md.write_text("# x\n\n## R1\n\n- [R1-1] 作り物の本文\n    - 印：行\n- [R1-2] 作り物\n    - 印：条行\n- [R1-3] 作り物\n    - 印：\n- [R2-1] x\n    - 印：Z\n",
                       encoding="utf-8")
         import argparse, contextlib, io
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             trial.cmd_gold_from_md(argparse.Namespace(md=str(md), out=str(self.tmp)))
         rows = (self.tmp / "gold.tsv").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(rows[1:], ["R1\t1\t行動", "R1\t2\t条件・例外", "R1\t3\t", "R2\t1\t"])
+        self.assertEqual(rows[1:], ["R1\t1\t行動", "R1\t2\t条件・例外|行動", "R1\t3\t", "R2\t1\t"])
+        self.assertIn("複数の印 1", buf.getvalue())
         self.assertIn("読めない印 1", buf.getvalue())
         self.assertNotIn("作り物", buf.getvalue())

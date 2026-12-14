@@ -168,11 +168,12 @@ def evaluate(rec: dict, rule_cond_lines: set, gold: dict | None) -> dict:
     })
     if gold:
         g = gold.get(rec["記号"], {})
-        gc = {ln for ln, lab in g.items() if lab == "条件・例外"}
+        gc = {ln for ln, labs in g.items() if "条件・例外" in labs}
         res["正解の条件・例外の行"] = len(gc)
         res["拾えた条件・例外の行"] = len(gc & {c["line"] for c in in_range})
         res["決まった処理が拾えた行"] = len(gc & rule_cond_lines)
-        res["印が正解と一致した行"] = sum(1 for ln, lab in g.items() if labels.get(ln) == lab)
+        res["印が正解のどれかに入った行"] = sum(1 for ln, labs in g.items() if labels.get(ln) in labs)
+        res["複数の印の行"] = sum(1 for labs in g.values() if len(labs) > 1)
         res["正解を付けた行"] = len(g)
     return res
 
@@ -186,7 +187,7 @@ def cmd_compare(a) -> int:
         for row in gp.read_text(encoding="utf-8").splitlines()[1:]:
             c = row.split("\t")
             if len(c) >= 3 and c[2].strip():
-                gold.setdefault(c[0], {})[int(c[1])] = c[2].strip()
+                gold.setdefault(c[0], {})[int(c[1])] = set(c[2].strip().split("|"))
     rule = json.loads((out / "rule-conditions.json").read_text(encoding="utf-8")) if (out / "rule-conditions.json").is_file() else {}
     rows = [evaluate(json.loads(p.read_text(encoding="utf-8")), set(rule.get(p.stem, [])), gold)
             for p in sorted(out.glob("R*.json"))]
@@ -224,12 +225,17 @@ def cmd_gold_from_md(a) -> int:
         if m:
             cur = (m.group(1), int(m.group(2)))
             continue
-        m = re.match(r"^\s+- 印：\s*(\S?)", line)
+        m = re.match(r"^[ \t]+- 印：[ \t]*(.*)$", line)
         if m and cur:
-            mark = m.group(1)
-            if mark and mark not in MARKS:
-                bad += 1
-            rows.append(f"{cur[0]}\t{cur[1]}\t{MARKS.get(mark, '')}")
+            # 1 行に当てはまる印を全部（例：「条行」「条、行」）。順番は問わない（2026-12-14：見逃しを測るため複数の印を認める）
+            got = []
+            for ch in m.group(1):
+                if ch in MARKS:
+                    if MARKS[ch] not in got:
+                        got.append(MARKS[ch])
+                elif not re.match(r"[\s、,・/／]", ch):
+                    bad += 1
+            rows.append(f"{cur[0]}\t{cur[1]}\t{'|'.join(got)}")
             cur = None
     out = Path(a.out) / "gold.tsv"
     tmp = out.with_name("gold.tsv.tmp")
@@ -238,7 +244,8 @@ def cmd_gold_from_md(a) -> int:
         f.write("記号\t行\t正しい印\n" + "\n".join(rows) + "\n")
     os.replace(tmp, out)
     filled = sum(1 for r in rows if r.split("\t")[2])
-    print(f"読んだ行 {len(rows)}・印あり {filled}・読めない印 {bad}")
+    multi = sum(1 for r in rows if "|" in r.split("\t")[2])
+    print(f"読んだ行 {len(rows)}・印あり {filled}・複数の印 {multi}・読めない印 {bad}")
     return 0
 
 
