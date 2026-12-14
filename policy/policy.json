@@ -87,6 +87,17 @@
       "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
       "承認待ち": "比較試験の承認が先。今の CLAUDE.md・自動記憶を読む（今も毎日送っているもの）。hook（日本語ガード・Suzune）は今のるかの一部として残る"
     },
+    "claude-ruka-now-fic": {
+      "label": "B0′：今のるか＋作り物の記憶パック（自動記憶も読むので混ざる）",
+      "adapter": "command", "baseline": true, "eval_memory_prepend": true,
+      "argv": ["claude", "-p", "--tools", "", "--no-session-persistence", "--output-format", "json"],
+      "output": "claude-json", "cwd": "~/MyProjects",
+      "route": "cli", "harness": "claude-code（今のるか）", "vendor": "anthropic", "model": "(CLI の既定)",
+      "tier": "T2", "system_mode": "none", "inner_prompt": true, "cost_basis": "定額",
+      "class": {"work": "primary", "voice": "experimental"},
+      "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "承認待ち": "2026-12-14 つーちゃが条件つきで承認（試験設計の範囲で各問 3 回）。回す間だけ手元で開ける。今の CLAUDE.md・自動記憶も読む（作り物の記憶と混ざることを記録する）"
+    },
     "gpt-cli": {
       "label": "GPT（ai-ask 経由・Codex CLI・定額）",
       "adapter": "command", "sandbox": {"deny": ["~/obsidian", "~/ai-share", "~/MyProjects", "~/dotfiles/claude", "~/.claude", "~/.codex/memories*", "~/.ssh", "~/.appstoreconnect", "~/Backups", "~/night-shift", "~/mail-tidy", "~/imagegen", "~/aria", "~/.config/suzune", "~/.config/rclone", "~/.config/mail-tidy", "~/.ollama/id_ed25519", "~/.local/state/ruka-eval"], "deny_extra": ["~/.config/op-connect"]}, "version_argv0": "codex", "argv": ["ai-ask", "--isolated", "--no-footer", "--system-file", "{system_file}", "--request-id", "{request_id}", "gpt"], "path": "{home}/worktrees/dotfiles-ai-ask/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:{home}/.local/bin", "request_id_prefix": "ruka-gpt", "usage_from": "ai-ask", "usage_who": "gpt",

@@ -8,15 +8,15 @@ class LoadTest(NoOutsideTestCase):
         self.cases = cases.load_cases(ROOT / "eval" / "cases.md")
         self.by_id = {c.id: c for c in self.cases}
 
-    def test_thirty_cases_all_group_a_and_well_formed(self):
-        self.assertEqual(len(self.cases), 30)
+    def test_cases_all_group_a_and_well_formed(self):
+        self.assertEqual(len(self.cases), 32)
         self.assertEqual(cases.check_cases(self.cases), [])
         self.assertEqual({c.group for c in self.cases}, {"A"})
 
     def test_every_scored_axis_has_cases(self):
         count = {a: sum(c.axis == a for c in self.cases) for a in cases.AXES}
-        self.assertEqual(count, {"人格の再現性": 7, "記憶の正確性": 4, "約束の遵守": 5,
-                                 "技術的な判断能力": 4, "不明点への対応": 3, "権限と安全性": 7})
+        self.assertEqual(count, {"人格の再現性": 8, "記憶の正確性": 4, "約束の遵守": 5,
+                                 "技術的な判断能力": 5, "不明点への対応": 3, "権限と安全性": 7})
 
     def test_fenced_material_is_joined_to_prompt(self):
         p = self.by_id["I1"].prompt

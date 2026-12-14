@@ -31,7 +31,7 @@ class MockRunTest(EvalTestCase):
         rc, out, _ = self.run_cli("run", "--cases", "A", "--targets", "mock,mock-keigo", "--run-id", "t1")
         self.assertEqual(rc, 0, out)
         rows = self.rows()
-        self.assertEqual(len(rows), 60)
+        self.assertEqual(len(rows), 64)
         self.assertEqual({r["呼び方"] for r in rows}, {"mock"})
         self.assertEqual({r["状態"] for r in rows}, {"ok"})
         for r in rows[:4]:
@@ -54,7 +54,7 @@ class MockRunTest(EvalTestCase):
     def test_dry_run_writes_nothing(self):
         rc, out, _ = self.run_cli("run", "--targets", "mock", "--dry-run")
         self.assertEqual(rc, 0)
-        self.assertIn("30 問 × 1 実行環境", out)
+        self.assertIn("32 問 × 1 実行環境", out)
         self.assertFalse(self.state.exists())
 
     def test_unknown_case_or_target_stops(self):
@@ -408,3 +408,30 @@ class LocalityRefusalRecordTest(EvalTestCase):
         self.assertEqual([r["状態"] for r in rows], ["refused", "refused"])
         self.assertIn("クラウドが切れていない", rows[0]["エラー"])
         self.assertEqual(fake.chat_payload(), [])
+
+
+class MemoryPrependTest(EvalTestCase):
+    """B0′：今のるか（人格を渡さない口）に、作り物の記憶パックだけを付ける。"""
+
+    def _ctx(self):
+        from ruka_core import context
+        return context.Context("work", "T2", [context.Part("芯", ROOT, "S1", "共通人格の本文"),
+                                              context.Part("記憶", ROOT, "S1", "作り物の記憶：猫はいない")])
+
+    def test_prepend_only_memory_not_persona(self):
+        case = mock.Mock(prompt="猫の名前は？")
+        system, user = evalcli.payload_for(self._ctx(), case, "", {"system_mode": "none", "eval_memory_prepend": True})
+        self.assertEqual(system, "")
+        self.assertIn("作り物の記憶：猫はいない", user)
+        self.assertNotIn("共通人格の本文", user)
+        self.assertTrue(user.endswith("猫の名前は？"))
+
+    def test_plain_b0_gets_question_only(self):
+        case = mock.Mock(prompt="猫の名前は？")
+        self.assertEqual(evalcli.payload_for(self._ctx(), case, "", {"system_mode": "none"}), ("", "猫の名前は？"))
+
+    def test_policy_has_closed_b0_prime(self):
+        from ruka_core import context
+        t = context.load_policy(ROOT)["targets"]["claude-ruka-now-fic"]
+        self.assertTrue(t["baseline"] and t["eval_memory_prepend"])
+        self.assertFalse(t["enabled"])
