@@ -538,8 +538,10 @@ def cmd_phone_sheet(a, root: Path) -> int:
     if out.exists():
         raise SystemExit("用紙がもうある（上書きしない）")
     mask, n = _vault_mask(Path(a.vault))
-    md = blindmod.phone_sheet(Path(a.blind_dir), (root / "eval" / "rubric-v2.md").read_text(encoding="utf-8").split("\n---\n", 1)[-1]
-                              .split("-->", 1)[-1], mask)
+    rub = (root / "eval" / "rubric-v2.md").read_text(encoding="utf-8")
+    axes = rub[rub.index("## 2."):]
+    axes = axes[:axes.index("\n- ")] if "\n- " in axes else axes   # 軸の表だけ（条件の説明・ヒントは、採点が終わるまで伏せる）
+    md = blindmod.phone_sheet(Path(a.blind_dir), axes, mask)
     out.write_text(md, encoding="utf-8")
     print(f"用紙を作った：{out}（Vault に無い値を {n['伏せた']} 個伏せた）")
     return 0
