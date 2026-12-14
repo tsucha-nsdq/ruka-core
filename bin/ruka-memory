@@ -1,0 +1,6 @@
+#!/usr/bin/python3 -I
+# ruka-memory : 使い方は ruka-memory --help。Apple の python3（追加の部品なし）で動く。中身は ruka_core/memorycli.py
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from ruka_core.memorycli import main
+sys.exit(main())

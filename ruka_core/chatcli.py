@@ -12,14 +12,15 @@ from .context import ROLES
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ruka-chat", description="るかとの会話を、モデルを手で替えながら続ける（モックだけ）。")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    n = sub.add_parser("new", help="会話を作る")
+    n = sub.add_parser("new", help="会話を作る", allow_abbrev=False)
     n.add_argument("session_id")
     n.add_argument("--role", choices=ROLES, default="work")
     n.add_argument("--target", default="mock")
     n.add_argument("--tier", default="T2")
     n.add_argument("--project", help="プロジェクトの相談にする（例 ruka-core）。資料のパックを毎回 system に足す")
     n.add_argument("--hub", help="--project の資料のハブ（既定は Ruka Core の Vault のフォルダ）")
-    s = sub.add_parser("say", help="1 発言を送る")
+    n.add_argument("--memory-store", help="記憶の置き場（段 0 は作り物だけ。FICTIONAL の印が要る）")
+    s = sub.add_parser("say", help="1 発言を送る", allow_abbrev=False)
     s.add_argument("session_id")
     s.add_argument("text")
     s.add_argument("--target", help="この発言から送り先を替える")
@@ -50,7 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "new":
             info = chat.new_session(a.session_id, a.role, a.target, a.tier, project=a.project,
-                                    hub=Path(a.hub) if a.hub else None)
+                                    hub=Path(a.hub) if a.hub else None,
+                                    memory_store=Path(a.memory_store) if a.memory_store else None)
             print(f"会話 {a.session_id} を作った（送り先 {info['target']}）")
         elif a.cmd == "say":
             r = chat.say(a.session_id, a.text, a.target, a.send, a.allow_drop)

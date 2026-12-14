@@ -45,6 +45,22 @@
       "class": {"work": "experimental", "voice": "experimental"},
       "enabled": true
     },
+    "mock-mem-a": {
+      "label": "記憶の循環を試すモック A（手元の格）",
+      "adapter": "mock", "mock_style": "memory",
+      "route": "mock", "harness": "none", "vendor": "none", "model": "mock-mem-a",
+      "tier": "T0", "system_mode": "system", "inner_prompt": false, "cost_basis": "なし",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "enabled": true
+    },
+    "mock-mem-b": {
+      "label": "記憶の循環を試すモック B（外の格。S2 以上の記憶は渡らない）",
+      "adapter": "mock", "mock_style": "memory",
+      "route": "mock", "harness": "none", "vendor": "none", "model": "mock-mem-b",
+      "tier": "T2", "system_mode": "system", "inner_prompt": false, "cost_basis": "なし",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "enabled": true
+    },
 
     "ollama-qwen3": {
       "label": "手元の小さいモデル（Ollama）",
