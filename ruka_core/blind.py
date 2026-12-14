@@ -131,7 +131,7 @@ def read_grades(blind_dir: Path) -> list[dict]:
 # ---- iPhone で採点する用紙（2026-12-14）。対応表・機械の印は写さない。採点は数だけを読む ----
 
 AXES_V2 = GRADE_FORM_COLS_V2[2:-1]                     # 口調・距離感・説明の粒度・判断・約束・記憶の正確さ
-PHONE_RE = re.compile(r"^- \[([A-Z][0-9]+)-([A-Z])\] (" + "|".join(AXES_V2) + r"|メモ)：[ \t]*(.*)$")
+PHONE_RE = re.compile(r"^- \[([A-Za-z][A-Za-z0-9_]*)-([A-Z])\] (" + "|".join(AXES_V2) + r"|メモ)：[ \t]*(.*)$")
 
 
 def phone_sheet(blind_dir: Path, rubric_text: str, mask=None) -> str:
@@ -143,7 +143,7 @@ def phone_sheet(blind_dir: Path, rubric_text: str, mask=None) -> str:
           "> どちらがどの条件の答えかは、採点が終わるまで伏せてある。書けたら「採点した」と一言",
           "> るかは本文を開かず、数とメモの有る無しだけをスクリプトで読む", "",
           "## 採点基準（v2・変えていない）", "", rubric_text.strip(), ""]
-    heads = list(re.finditer(r"^## ([A-Z][0-9]+)\n\n```\n(.*?)\n```\n", t, re.M | re.S))   # 問い（答えの中の見出しと混ぜない）
+    heads = list(re.finditer(r"^## ([A-Za-z][A-Za-z0-9_]*)\n\n```\n(.*?)\n```\n", t, re.M | re.S))   # 問い（答えの中の見出しと混ぜない）
     for k, h in enumerate(heads):
         part = t[h.end():heads[k + 1].start() if k + 1 < len(heads) else len(t)]
         qid = h.group(1)

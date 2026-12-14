@@ -307,6 +307,38 @@ def score(a) -> int:
     return 0
 
 
+def blind(a) -> int:
+    """人格の 4 問 × 渡し方ごとに、3 回のうちから乱数で 1 つ選び、伏せた表（既存の blind）と iPhone の用紙を作る。"""
+    import random
+    root = Path(a.root).resolve()
+    sys.path.insert(0, str(root))
+    from ruka_core import blind as bm
+    out = Path(a.out)
+    rows = [json.loads(x) for x in (out / "rows.jsonl").read_text(encoding="utf-8").splitlines()]
+    rng = random.Random(a.seed)
+    ans = out / "answers"
+    ans.mkdir(mode=0o700, exist_ok=True)
+    picked, chosen = [], {}
+    for q in ("p_1", "p_2", "p_3", "p_4"):
+        for f in sorted({r["format"] for r in rows}):
+            cands = sorted([r for r in rows if r["q"] == q and r["format"] == f and not r["error"]], key=lambda r: r["rep"])
+            r = rng.choice(cands)
+            name = f"answers/{q}-{f}-{r['rep']}.md"
+            (out / name).write_text(r["answer"], encoding="utf-8")
+            picked.append({"問い": q, "実行環境": f, "状態": "ok", "答えのファイル": name, "試行": r["rep"], "run_id": out.name})
+            chosen[f"{q}/{f}"] = r["rep"]
+    prompts = {q[0]: q[2] for q in Q}
+    d = bm.make_blind(out, "blind", picked, prompts, root / "eval" / "rubric-v2.md", a.seed, bm.GRADE_FORM_COLS_V2,
+                      {"選び方": {"種": a.seed, "選んだ回": chosen}})
+    rub = (root / "eval" / "rubric-v2.md").read_text(encoding="utf-8")
+    axes = rub[rub.index("## 2."):]
+    axes = axes[:axes.index("\n- ")] if "\n- " in axes else axes
+    md = bm.phone_sheet(d, axes).replace("# 人格評価の採点用紙（伏せた 24 回答）", "# 記憶の渡し方の比較 人格の採点用紙（伏せた 20 回答・架空の記憶）")
+    Path(a.sheet).write_text(md, encoding="utf-8")
+    print(f"伏せた表：{d}・用紙：{a.sheet}（{len(picked)} 回答）")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(allow_abbrev=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -320,7 +352,14 @@ def main(argv=None) -> int:
     r.add_argument("--reps", type=int, default=3)
     s = sub.add_parser("score")
     s.add_argument("--out", required=True)
+    bl = sub.add_parser("blind")
+    bl.add_argument("--root", required=True)
+    bl.add_argument("--out", required=True)
+    bl.add_argument("--sheet", required=True)
+    bl.add_argument("--seed", type=int, default=20261214)
     a = ap.parse_args(argv)
+    if a.cmd == "blind":
+        return blind(a)
     if a.cmd == "build":
         build(Path(a.store))
         return 0
