@@ -43,10 +43,15 @@ MEM_N=$(find "$MEM" -maxdepth 1 -name '*.md' | wc -l | tr -d ' ')
 # 4. 暗号化
 "$HERE/rclone-crypt.sh" copy "$WORK/plain" gen3crypt: >/dev/null
 
-# 5. 置き換え。state は新しい 3 つ、memory は新しい 10 を AriaServer に残す（Gen3 は消さない方式で全部持つ）
+# 5. 置き換え。既定は何も消さない（RUKA_BACKUP_PRUNE=1 のときだけ、state は新しい 3 つ・memory は新しい 10 を残す）。
+#    2026-12-14：鍵の移行（新しい鍵での控え・戻し・Gen3 への転送と確かめ）が済むまで、古い控えは消さない（つーちゃの指示）
+mkdir -p "$OUT/bundles"
+cp "$WORK/ruka-core.bundle" "$OUT/bundles/ruka-core-${STAMP}.bundle"
 mv "$WORK/ruka-core.bundle" "$OUT/ruka-core.bundle"
-"$HERE/rclone-crypt.sh" lsf gen3crypt: | sort -r | awk '/^state-/{if(++s>3)print} /^memory-/{if(++m>10)print}' \
-  | while read -r f; do "$HERE/rclone-crypt.sh" deletefile "gen3crypt:$f"; done
+if [ "${RUKA_BACKUP_PRUNE:-}" = "1" ]; then
+  "$HERE/rclone-crypt.sh" lsf gen3crypt: | sort -r | awk '/^state-/{if(++s>3)print} /^memory-/{if(++m>10)print}' \
+    | while read -r f; do "$HERE/rclone-crypt.sh" deletefile "gen3crypt:$f"; done
+fi
 {
   echo "# ${STAMP}"
   echo "bundle $(shasum -a 256 "$OUT/ruka-core.bundle" | cut -d' ' -f1)"

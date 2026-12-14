@@ -41,7 +41,8 @@ if [ -x "$root/.venv-console/bin/python" ]; then
   cran=$(grep -E '^Ran [0-9]+ tests' "$cout" | awk '{print $2}')
   if [ "$crc" -ne 0 ] || [ -z "$cran" ]; then
     rc=1
-    echo "merge-gate: console のテストが通らない（終了コード ${crc}）" >&2
+    cp "$cout" "$gd/merge-gate-fail-console-$(date '+%Y%m%d-%H%M%S').txt"
+    echo "merge-gate: console のテストが通らない（終了コード ${crc}、出力は .git/merge-gate-fail-console-*）" >&2
     grep -E '^(FAIL|ERROR):' "$cout" | head -10 >&2
   else
     echo "merge-gate: console のテスト $cran 本・終了コード 0" >&2
@@ -52,7 +53,9 @@ else
 fi
 printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$target" "$(git rev-parse HEAD)" "$tree" "$rc" "${ran:-?}" >> "$log"
 if [ "$rc" -ne 0 ] || [ -z "$ran" ]; then
-  echo "merge-gate: テストが通らない（終了コード ${rc}・${ran:-?} 本）。マージしない" >&2
+  keep="$gd/merge-gate-fail-$(date '+%Y%m%d-%H%M%S').txt"            # 失敗の出力を残す（原因の分からない失敗を追うため）
+  cp "$out" "$keep"
+  echo "merge-gate: テストが通らない（終了コード ${rc}・${ran:-?} 本）。マージしない（出力：$keep）" >&2
   grep -E '^(FAIL|ERROR):' "$out" | head -10 >&2
   rm -rf "$(dirname "$out")"
   exit 1
