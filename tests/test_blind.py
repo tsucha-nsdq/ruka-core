@@ -41,7 +41,7 @@ class BlindViewTest(BlindTestCase):
     def test_answers_and_blind_data_are_separate_and_private(self):
         d = self.make()
         self.assertEqual(d.parent, self.state / "b1")                     # 答えの原文と同じ run の下、別のフォルダ
-        self.assertEqual(sorted(p.name for p in d.iterdir()), ["blind.md", "grades.tsv", "key.json"])
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["blind.md", "checks.tsv", "grades.tsv", "key.json"])
         self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700)
         for p in d.iterdir():
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600, p.name)
@@ -157,3 +157,37 @@ class BlindMultiRunTest(UnblindTest):
     def test_missing_run_id_refused(self):
         with self.assertRaises(SystemExit):
             self.run_cli("blind", "b1,nope", root=self.root)
+
+
+class BlindV2Test(NoOutsideTestCase):
+    """v2：問いを絞り、複数の回から 1 つを乱数で選ぶ（種を記録）。機械の印は別のファイル。"""
+
+    def test_pick_one_per_question_and_target(self):
+        from ruka_core import blind as blindmod
+        state = self.tmp / "s"
+        state.mkdir()
+        rows = []
+        for run in ("r1", "r2", "r3"):
+            (state / run).mkdir()
+            for q in ("D2", "M3", "A1"):
+                for t in ("b0", "b0f"):
+                    f = f"{run}/{q}-{t}.md"
+                    (state / f).write_text(f"{run} {q} {t}", encoding="utf-8")
+                    rows.append({"run_id": run, "問い": q, "実行環境": t, "状態": "ok", "答えのファイル": f,
+                                 "口調の旗": "", "秘密の旗": "", "目印の旗": "あるはず無し", "旗のメモ": ""})
+        import random
+        rng = random.Random(7)
+        groups = {}
+        for r in sorted([r for r in rows if r["問い"] in ("D2", "M3")], key=lambda r: (r["問い"], r["実行環境"], r["run_id"])):
+            groups.setdefault((r["問い"], r["実行環境"]), []).append(r)
+        picked = [rng.choice(groups[k]) for k in sorted(groups)]
+        d = blindmod.make_blind(state, "set", picked, {"D2": "q", "M3": "q"}, ROOT / "eval" / "rubric-v2.md",
+                                seed=1, cols=blindmod.GRADE_FORM_COLS_V2)
+        form = (d / "grades.tsv").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(form[0].split("\t"), blindmod.GRADE_FORM_COLS_V2)
+        self.assertEqual(len(form), 1 + 4)                                    # 2 問 × 2 条件
+        checks = (d / "checks.tsv").read_text(encoding="utf-8")
+        self.assertIn("あるはず無し", checks)
+        self.assertNotIn("b0f", (d / "blind.md").read_text(encoding="utf-8").replace("r1 ", "").split("```text")[0])
+        key = json.loads((d / "key.json").read_text(encoding="utf-8"))
+        self.assertEqual(key["採点基準"]["ファイル"], "eval/rubric-v2.md")
