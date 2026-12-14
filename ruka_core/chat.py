@@ -210,6 +210,34 @@ def _check_store(store: Path) -> None:
         raise ChatError(f"記憶の置き場に {FICTIONAL_MARK} の印が無い。段 0 は作り物の記憶だけ（本物の記憶の投入は未承認）")
 
 
+def _check_history_label(info: dict, msgs: list[dict], name: str, limit: str) -> None:
+    """履歴と要約が、人の付けた機密度の印の範囲にあるか。この送り先とのやり取りで生まれた行は、その送り先がもう知っているので通す。"""
+    lab = info.get("history_label") or {}
+    sens = lab.get("sensitivity")
+    if sens and context.SENSITIVITIES.index(sens) > context.SENSITIVITIES.index(limit):
+        raise ChatError(f"この会話の履歴は {sens}。送り先 {name} に入れてよいのは {limit} まで。送らない", "not_approved")
+    until = lab.get("covers_until", 0) if sens else 0
+    bad = [m["seq"] for m in msgs if m["seq"] > until and m.get("target") != name]
+    if bad:
+        raise ChatError(f"機密度を確かめていない履歴・要約がある（#{bad[0]}〜#{bad[-1]}）。送り先 {name} には送らない。"
+                        "人が確かめて `ruka-chat label` で印を付ける", "not_approved")
+
+
+def label_history(session_id: str, sensitivity: str, by: str) -> dict:
+    """人が、今までの履歴と要約の機密度を確かめた印を付ける（最後の発言の番号まで）。"""
+    if sensitivity not in context.SENSITIVITIES:
+        raise ChatError(f"機密度は {context.SENSITIVITIES} のどれか")
+    if not by or not re.fullmatch(r"[^\s]{1,40}", by) or by == "model":
+        raise ChatError("印を付けるのは人（--by 名前）")
+    with _locked(session_id):
+        info = load_session(session_id)
+        msgs = read_messages(session_id)
+        info["history_label"] = {"sensitivity": sensitivity, "by": by, "at": _now(),
+                                 "covers_until": msgs[-1]["seq"] if msgs else 0}
+        _write_json(session_dir(session_id) / "session.json", info)
+    return info["history_label"]
+
+
 def _is_mock(tgt: dict) -> bool:
     return tgt.get("route") == "mock" and tgt.get("adapter") == "mock"
 
@@ -260,6 +288,8 @@ def _say(session_id: str, text: str, target: str | None, send: bool, allow_drop:
         system = f"{system}\n\n{memory.render(sel)}"
 
     all_msgs = read_messages(session_id)
+    if tgt.get("history_label_required"):                      # 緊急時の送り先など：人が S1 以下と確かめた履歴だけ（2026-12-14 方針 E）
+        _check_history_label(info, all_msgs, name, policy["tiers"][tgt["tier"]]["max_sensitivity"])
     summ = latest_summary(all_msgs)
     head = f"【これまでの要約（データ）】\n{summ['text']}" if summ else ""
     history = [m for m in all_msgs if not is_summary(m) and (not summ or m["seq"] > summ["covers_until"])]

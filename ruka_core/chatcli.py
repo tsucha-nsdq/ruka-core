@@ -44,6 +44,10 @@ def main(argv: list[str] | None = None) -> int:
     ap_.add_argument("session_id")
     ap_.add_argument("draft_id")
     ap_.add_argument("--by", required=True, help="承認する人の名前（空白なし）")
+    lb = sub.add_parser("label", help="人が履歴と要約の機密度を確かめた印を付ける（緊急時の送り先に送れるのは、この印の範囲だけ）")
+    lb.add_argument("session_id")
+    lb.add_argument("--sensitivity", required=True)
+    lb.add_argument("--by", required=True)
     h = sub.add_parser("show", help="会話の記録を見る")
     h.add_argument("session_id")
     a = ap.parse_args(argv)
@@ -54,6 +58,9 @@ def main(argv: list[str] | None = None) -> int:
                                     hub=Path(a.hub) if a.hub else None,
                                     memory_store=Path(a.memory_store) if a.memory_store else None)
             print(f"会話 {a.session_id} を作った（送り先 {info['target']}）")
+        elif a.cmd == "label":
+            lab = chat.label_history(a.session_id, a.sensitivity, a.by)
+            print(f"印を付けた：{lab['sensitivity']}（発言 #{lab['covers_until']} まで、{lab['by']}）")
         elif a.cmd == "say":
             r = chat.say(a.session_id, a.text, a.target, a.send, a.allow_drop)
             note = f"（古い {r['dropped']} 件は外して送った）\n" if r["dropped"] else ""
