@@ -6,6 +6,11 @@
 set -euo pipefail
 CONF="$HOME/.config/ruka-backup/rclone.conf"
 [ -f "$CONF" ] || { echo "rclone の設定が無い：$CONF" >&2; exit 1; }
+for a in "$@"; do                                             # 旧の鍵・旧の控えは、つーちゃが決めるまで消さない（2026-12-14）
+  case "$a" in delete|deletefile|purge|rmdir|rmdirs|move|moveto|sync)
+    [ -e "$HOME/ruka-backup/out/KEEP-OLD" ] && { echo "KEEP-OLD がある：消す・動かす操作はしない（${a}）" >&2; exit 1; } ;;
+  esac
+done
 if [ "${RUKA_BACKUP_LOCAL_KEY:-}" = "1" ]; then
   exec rclone --config "$CONF" "$@"
 fi

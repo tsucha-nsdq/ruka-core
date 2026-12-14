@@ -14,7 +14,7 @@ set -euo pipefail
 umask 077
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${RUKA_CORE_REPO:-$HOME/MyProjects/ruka-core}"
-OUT="$HOME/ruka-backup/out"
+OUT="${RUKA_BACKUP_OUT:-$HOME/ruka-backup/out}"   # 試験・再現では必ず別の置き場を渡す（本物の控えの置き場を使わない）
 MEM="${RUKA_MEMORY_DIR:-$HOME/obsidian/Omnicore/01_CONFIG/claude-memory/home}"
 STAMP=$(date +%Y%m%d-%H%M%S)
 WORK=$(mktemp -d)
@@ -48,7 +48,9 @@ MEM_N=$(find "$MEM" -maxdepth 1 -name '*.md' | wc -l | tr -d ' ')
 mkdir -p "$OUT/bundles"
 cp "$WORK/ruka-core.bundle" "$OUT/bundles/ruka-core-${STAMP}.bundle"
 mv "$WORK/ruka-core.bundle" "$OUT/ruka-core.bundle"
-if [ "${RUKA_BACKUP_PRUNE:-}" = "1" ]; then
+if [ "${RUKA_BACKUP_PRUNE:-}" = "1" ] && [ -e "$OUT/KEEP-OLD" ]; then
+  echo "KEEP-OLD がある：古い控え・鍵は、つーちゃが決めるまで消さない（2026-12-14）" >&2
+elif [ "${RUKA_BACKUP_PRUNE:-}" = "1" ]; then
   "$HERE/rclone-crypt.sh" lsf gen3crypt: | sort -r | awk '/^state-/{if(++s>3)print} /^memory-/{if(++m>10)print}' \
     | while read -r f; do "$HERE/rclone-crypt.sh" deletefile "gen3crypt:$f"; done
 fi
