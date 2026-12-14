@@ -118,15 +118,16 @@ def convert_one(name: str, text: str) -> dict:
     out.update({"record": rec, "body": body, "dates": dates, "links": sorted(set(LINK_RE.findall(body))),
                 "lines": len(lines)})
     flags = out["flags"]
+    plain = re.sub(r"「[^「」]*」|`[^`]*`|\[\[[^\]]*\]\]", "", body)   # 引用・コード・リンクの中は旗の判定に使わない（12-14 の確かめで空振りの元だった）
     if kind is None:
         out["verdict"] = "none"
         out["reasons"].append(f"種類が分からない（type={typ or '無し'}）")
         return out
-    if GUESS_RE.search(body):
+    if GUESS_RE.search(plain):
         flags.append("推測・未確認の書き方がある（事実と推測を分ける）")
-    if OLD_RE.search(body):
+    if OLD_RE.search(plain):
         flags.append("古い決定・やめたことを含む（今有効な部分と分ける）")
-    if CORRECT_RE.search(body):
+    if CORRECT_RE.search(plain):
         flags.append("訂正の関係がある（どれが今の版か）")
     if sens == "S3":
         flags.append("具体の値（アドレス・番号・URL など）がある → 機密度 S3")
