@@ -181,7 +181,7 @@ def evaluate(rec: dict, rule_cond_lines: set, gold: dict | None) -> dict:
 def cmd_compare(a) -> int:
     out = Path(a.out)
     gold = None
-    gp = out / "gold.tsv"
+    gp = Path(a.gold) if a.gold else out / "gold.tsv"     # 既定はつーちゃの正解。--gold で別の分類（例：ChatGPT の暫定）を、区別して使う
     if gp.is_file():
         gold = {}
         for row in gp.read_text(encoding="utf-8").splitlines()[1:]:
@@ -193,7 +193,7 @@ def cmd_compare(a) -> int:
             for p in sorted(out.glob("R*.json"))]
     meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
     print(json.dumps({"rows": rows, "network": meta.get("network"), "options": meta.get("options"),
-                      "正解": "あり" if gold else "なし"}, ensure_ascii=False, indent=2))
+                      "正解": (a.gold_name or gp.name) if gold else "なし"}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -260,6 +260,9 @@ def main(argv=None) -> int:
     for n in ("compare", "gold-sheet"):
         s = sub.add_parser(n)
         s.add_argument("--out", required=True)
+        if n == "compare":
+            s.add_argument("--gold", help="正解のファイル（既定は run のフォルダの gold.tsv＝つーちゃの正解）")
+            s.add_argument("--gold-name", help="表示する正解の名前（例：ChatGPT の暫定の分類）")
     g = sub.add_parser("gold-from-md")
     g.add_argument("--md", required=True)
     g.add_argument("--out", required=True)
