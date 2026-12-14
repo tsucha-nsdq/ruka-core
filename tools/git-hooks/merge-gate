@@ -55,7 +55,7 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$target" "$(git rev-parse 
 if [ "$rc" -ne 0 ] || [ -z "$ran" ]; then
   keep="$gd/merge-gate-fail-$(date '+%Y%m%d-%H%M%S').txt"            # 失敗の出力を残す（原因の分からない失敗を追うため）
   cp "$out" "$keep"
-  echo "merge-gate: テストが通らない（終了コード ${rc}・${ran:-?} 本）。マージしない（出力：$keep）" >&2
+  echo "merge-gate: テストが通らない（終了コード ${rc}・${ran:-?} 本）。マージしない（出力：${keep}）" >&2
   echo "merge-gate: マージは途中のまま。直すなら git merge --abort で戻してから、作業ブランチで直す（main でコミットしない）" >&2
   grep -E '^(FAIL|ERROR):' "$out" | head -10 >&2
   rm -rf "$(dirname "$out")"

@@ -48,7 +48,9 @@ class EvalCodexTest(NoOutsideTestCase):
     def test_ssh_original_command_is_ignored(self):
         with mock.patch.dict("os.environ", {"SSH_ORIGINAL_COMMAND": "rm -rf ~"}):
             code, res, seen = run_ec({"request_id": "r-2", "user": "問い"})
-        self.assertNotIn("rm", " ".join(seen["argv"][:-1]))
+        # 一時フォルダの名前（乱数）に「rm」が出ることがあるので、文字列ではなく引数の並びと元のコマンドで確かめる（2026-12-14 の不安定な失敗の原因）
+        self.assertFalse(any(x in ("rm", "-rf", "~") for x in seen["argv"][:-1]))
+        self.assertNotIn("rm -rf", " ".join(seen["argv"][:-1]))
         self.assertNotIn("SSH_ORIGINAL_COMMAND", seen["kw"]["env"])
 
     def test_bad_inputs_are_refused_without_running(self):
