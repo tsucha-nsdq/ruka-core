@@ -20,6 +20,8 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--project", help="プロジェクトの相談にする（例 ruka-core）。資料のパックを毎回 system に足す")
     n.add_argument("--hub", help="--project の資料のハブ（既定は Ruka Core の Vault のフォルダ）")
     n.add_argument("--memory-store", help="記憶の置き場（段 0 は作り物だけ。FICTIONAL の印が要る）")
+    n.add_argument("--pack", choices=("eval", "none"), default="eval", help="評価用の作り物の記憶パックを入れるか（既定は入れる）")
+    n.add_argument("--trial", choices=("R1",), help="試験の会話の印（名前は r1- で始める）")
     s = sub.add_parser("say", help="1 発言を送る", allow_abbrev=False)
     s.add_argument("session_id")
     s.add_argument("text")
@@ -56,7 +58,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "new":
             info = chat.new_session(a.session_id, a.role, a.target, a.tier, project=a.project,
                                     hub=Path(a.hub) if a.hub else None,
-                                    memory_store=Path(a.memory_store) if a.memory_store else None)
+                                    memory_store=Path(a.memory_store) if a.memory_store else None,
+                                    pack=a.pack, trial=a.trial)
             print(f"会話 {a.session_id} を作った（送り先 {info['target']}）")
         elif a.cmd == "label":
             lab = chat.label_history(a.session_id, a.sensitivity, a.by)

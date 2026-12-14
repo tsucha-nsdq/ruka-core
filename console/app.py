@@ -601,8 +601,8 @@ def _say_once(sid: str, text: str, key: str):
         info = chat.load_session(sid)
     except (chat.ChatError, OSError, ValueError):
         raise HTTPException(404)
-    if not info.get("project"):
-        raise HTTPException(403, "project の無い会話には書けない")
+    if not info.get("project") and info.get("trial") != "R1":
+        raise HTTPException(403, "project の無い会話には書けない（R1 の試験の会話だけは例外）")
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     name = info["target"]
     try:

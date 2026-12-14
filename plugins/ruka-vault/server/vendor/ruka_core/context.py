@@ -75,7 +75,8 @@ class PolicyLocalError(RuntimeError):
 
 # 重ねてよいのは、送り先ごとのこの 5 つだけ（型もここで決める）。argv・sandbox・url などは重ねられない
 LOCAL_OVERLAY_KEYS = {"enabled": bool, "verified": bool, "isolation_verified": bool,
-                      "isolation_record": dict, "project_ok": bool}
+                      "isolation_record": dict, "project_ok": bool,
+                      "fictional_memory": dict}   # R1：確定した架空の記憶の sha256（{"sha256": …, "承認": …}）。Console の重ねでだけ
 
 
 LOCAL_SCOPE = "console"
