@@ -7,8 +7,25 @@ log="$gd/merge-gate.tsv"
 zero=0000000000000000000000000000000000000000
 while read -r old new ref; do
   [ "$ref" = "refs/heads/main" ] || continue
+  if [ "$new" = "$zero" ]; then
+    # 削除。前の値を指定しない削除（update-ref -d など）は「0 → 0」で来るので、前の値に関係なく削除として扱う（2026-12-14 に穴を見つけた）
+    cur=$(git rev-parse -q --verify refs/heads/main 2>/dev/null)
+    [ -z "$cur" ] && continue                     # main がもう無い（消すものが無い）
+    [ "$old" = "$zero" ] && old=$cur
+    # git pack-refs（gc・maintenance の中も）は、packed-refs に main を同じ値で書いた「あと」で、ばらの main を消す。
+    # それだけは通す：親が git pack-refs で、かつ packed-refs に main が消す前と同じ値で入っているときだけ（2026-12-14）
+    pc=$(ps -o command= -p "$PPID" 2>/dev/null)
+    cgd=$(git rev-parse --git-common-dir)
+    case "$pc" in
+      "git pack-refs"*|*/git\ pack-refs*|*git-pack-refs*)
+        if [ -f "$cgd/packed-refs" ] && grep -qx "$old refs/heads/main" "$cgd/packed-refs"; then
+          continue
+        fi ;;
+    esac
+    echo "merge-gate: main は消さない" >&2
+    exit 1
+  fi
   [ "$old" = "$new" ] && continue                 # 動かない（取り消し・同じ場所への書き直し）は通す
-  [ "$new" = "$zero" ] && { echo "merge-gate: main は消さない" >&2; exit 1; }
   tree=$(git rev-parse "$new^{tree}" 2>/dev/null) || { echo "merge-gate: 新しい main を読めない" >&2; exit 1; }
   if [ -f "$log" ] && awk -F'\t' -v t="$tree" '$4 == t && $5 == "0" { found = 1 } END { exit !found }' "$log"; then
     continue
