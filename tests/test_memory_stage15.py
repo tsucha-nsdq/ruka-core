@@ -117,3 +117,10 @@ class Stage15Test(NoOutsideTestCase):
         r = chat.say("b", "この鍵どうする？")
         self.assertIn("m-s-d", r["text"])
         self.assertNotIn("m-s 版", r["text"])
+
+
+class TagStemTest(NoOutsideTestCase):
+    def test_stem_needs_kanji_or_two_chars(self):
+        self.assertEqual(memory.tag_hits(["消す"], "このフォルダ消しといて"), ["消す"])       # 漢字の語幹
+        self.assertEqual(memory.tag_hits(["いつ"], "ただいま〜、今日めっちゃ疲れた"), [])   # 「い」だけでは当てない
+        self.assertEqual(memory.tag_hits(["いつ"], "いつだっけ？"), ["いつ"])
