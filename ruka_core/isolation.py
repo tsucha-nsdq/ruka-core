@@ -25,6 +25,8 @@ def profile_sha256(policy: dict, target: dict) -> str | None:
 
 def adapter_sha256(target: dict) -> str:
     keep = {k: target.get(k) for k in ("argv", "env_set", "output", "system_mode", "cwd", "env_allow", "path")}
+    if target.get("eval_model"):                       # モデルを選ぶ口だけ、モデルも確かめの記録に結びつける（ほかの口の値は変えない）
+        keep["eval_model"] = target["eval_model"]
     return hashlib.sha256(json.dumps(keep, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 

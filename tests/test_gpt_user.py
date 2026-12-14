@@ -209,3 +209,37 @@ class NeutralSeparatorTest(NoOutsideTestCase):
             for w in words:
                 self.assertNotIn(w, sep)
         self.assertTrue(hasattr(canary, "judge"))
+
+
+class EvalCodexModelTest(NoOutsideTestCase):
+    """R1-G：許可した 2 つのモデルからだけ選べる。指定が無ければ今までどおり sol。"""
+
+    def test_default_is_sol(self):
+        code, res, seen = run_ec({"request_id": "r-m1", "user": "問い"})
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["argv"][seen["argv"].index("-m") + 1], "gpt-6.2-sol")
+        self.assertEqual(res["model"], "gpt-6.2-sol")
+
+    def test_astra_allowed(self):
+        code, res, seen = run_ec({"request_id": "r-m2", "user": "問い", "model": "gpt-6.2-astra"})
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["argv"][seen["argv"].index("-m") + 1], "gpt-6.2-astra")
+        self.assertEqual(res["model"], "gpt-6.2-astra")
+        self.assertNotIn("model_reasoning_effort", " ".join(seen["argv"]))       # 推論の強さは指定しない（既定）
+
+    def test_other_models_refused_without_running(self):
+        for bad in ("gpt-6.3-astra", "o3", "", 1):
+            code, res, seen = run_ec({"request_id": "r-m3", "user": "問い", "model": bad})
+            self.assertNotEqual(code, 0)
+            self.assertEqual(seen, {})                                          # codex を呼んでいない
+
+
+class EvalModelAdapterTest(NoOutsideTestCase):
+    def test_policy_astra_target_and_isolation_binding(self):
+        from ruka_core import context, isolation
+        pol = context.load_policy()
+        g, a = pol["targets"]["gpt-user"], pol["targets"]["gpt-user-astra"]
+        self.assertNotIn("eval_model", g)                                       # 今の口は変えていない
+        self.assertEqual((a["eval_model"], a["model"], a["enabled"]), ("gpt-6.2-astra", "gpt-6.2-astra", False))
+        self.assertNotEqual(isolation.adapter_sha256(g), isolation.adapter_sha256(a))   # モデルが記録に結びつく
+        self.assertEqual(isolation.adapter_sha256({**g}), isolation.adapter_sha256({k: v for k, v in g.items()}))

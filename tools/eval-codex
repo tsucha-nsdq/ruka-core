@@ -26,7 +26,8 @@ import sys
 import tempfile
 
 CODEX = "/opt/homebrew/bin/codex"
-MODEL = "gpt-6.2-sol"
+MODEL = "gpt-6.2-sol"                              # 何も指定が無いときのモデル（今までどおり）
+MODELS = ("gpt-6.2-sol", "gpt-6.2-astra")          # 選んでよいモデル（2026-12-15 R1-G。これ以外は断る）。推論の強さは指定しない＝モデルの既定（どちらも low）
 MAX_INPUT = 64 * 1024
 TIMEOUT = 600
 RID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -96,13 +97,16 @@ def main(stdin=sys.stdin, run=subprocess.run) -> int:
         req = json.loads(raw)
     except ValueError:
         return fail("入力が JSON でない")
-    if not isinstance(req, dict) or set(req) - {"request_id", "system", "user", "trace"}:
+    if not isinstance(req, dict) or set(req) - {"request_id", "system", "user", "trace", "model"}:
         return fail("入力の項目が違う")
     rid, system, user = req.get("request_id"), req.get("system", ""), req.get("user")
     if not isinstance(rid, str) or not RID.fullmatch(rid):
         return fail("依頼 ID の形が違う")
     if not isinstance(user, str) or not user.strip() or not isinstance(system, str):
         return fail("問いが無い")
+    model = req.get("model", MODEL)
+    if model not in MODELS:
+        return fail("選べないモデル")
     trace = req.get("trace", False)
     if not isinstance(trace, bool):
         return fail("trace は true か false")
@@ -112,7 +116,7 @@ def main(stdin=sys.stdin, run=subprocess.run) -> int:
     try:
         out = os.path.join(work, "answer.txt")
         prompt = (system + SEP + user) if system else user
-        argv = [CODEX, "exec", "-m", MODEL, "--ignore-user-config", "--ignore-rules", "-s", "read-only",
+        argv = [CODEX, "exec", "-m", model, "--ignore-user-config", "--ignore-rules", "-s", "read-only",
                 "--ephemeral", "--skip-git-repo-check", "--json", "-C", work, "-o", out, prompt]
         try:
             r = run(argv, capture_output=True, text=True, timeout=TIMEOUT, cwd=work, env=clean_env(home, work),
@@ -131,7 +135,7 @@ def main(stdin=sys.stdin, run=subprocess.run) -> int:
         if tokens is None and isinstance(tr["usage"], dict):
             n = sum(v for k, v in tr["usage"].items() if k in ("input_tokens", "output_tokens") and isinstance(v, int))
             tokens = n or None
-        res = {"ok": True, "text": text, "model": MODEL, "tokens": tokens, "request_id": rid}
+        res = {"ok": True, "text": text, "model": model, "tokens": tokens, "request_id": rid}
         if trace:
             res["trace"] = {"commands": tr["commands"], "event_types": tr["event_types"]}
         sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
