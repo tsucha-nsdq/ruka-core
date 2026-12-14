@@ -184,8 +184,10 @@ def cmd_compare(a) -> int:
     gp = Path(a.gold) if a.gold else out / "gold.tsv"     # 既定はつーちゃの正解。--gold で別の分類（例：ChatGPT の暫定）を、区別して使う
     if gp.is_file():
         gold = {}
-        for row in gp.read_text(encoding="utf-8").splitlines()[1:]:
+        for row in gp.read_text(encoding="utf-8").splitlines():
             c = row.split("\t")
+            if row.startswith("#") or c[0] == "記号":          # 説明の行・見出しの行
+                continue
             if len(c) >= 3 and c[2].strip():
                 gold.setdefault(c[0], {})[int(c[1])] = set(c[2].strip().split("|"))
     rule = json.loads((out / "rule-conditions.json").read_text(encoding="utf-8")) if (out / "rule-conditions.json").is_file() else {}
