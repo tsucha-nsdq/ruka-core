@@ -126,3 +126,63 @@ def read_grades(blind_dir: Path) -> list[dict]:
         g["run_id"] = key["対応"][g["問い"]][g["記号"]].get("run_id") or key["run_id"]   # 複数の回をまとめて伏せたとき
         out.append(g)
     return out
+
+
+# ---- iPhone で採点する用紙（2026-12-14）。対応表・機械の印は写さない。採点は数だけを読む ----
+
+AXES_V2 = GRADE_FORM_COLS_V2[2:-1]                     # 口調・距離感・説明の粒度・判断・約束・記憶の正確さ
+PHONE_RE = re.compile(r"^- \[([A-Z][0-9]+)-([A-Z])\] (" + "|".join(AXES_V2) + r"|メモ)：[ \t]*(.*)$")
+
+
+def phone_sheet(blind_dir: Path, rubric_text: str, mask=None) -> str:
+    """blind.md（記号だけ・名乗りは伏せ済み）から、iPhone で書きやすい用紙を作る。key.json と checks.tsv は使わない。"""
+    t = (Path(blind_dir) / "blind.md").read_text(encoding="utf-8")
+    md = ["# 人格評価の採点用紙（伏せた 24 回答）", "",
+          "> [!info] 書き方",
+          "> 各答えの下の軸に **0・1・2** を 1 つ書く（関係しない軸は空のまま）。メモは自由に",
+          "> どちらがどの条件の答えかは、採点が終わるまで伏せてある。書けたら「採点した」と一言",
+          "> るかは本文を開かず、数とメモの有る無しだけをスクリプトで読む", "",
+          "## 採点基準（v2・変えていない）", "", rubric_text.strip(), ""]
+    for q in re.split(r"\n(?=## )", t):
+        m = re.match(r"## (\S+)\n", q)
+        if not m or m.group(1) == "伏せた採点の表":
+            continue
+        qid = m.group(1)
+        prompt = re.search(r"```\n(.*?)\n```", q, re.S)
+        md += ["---", "", f"## {qid}", "", "```", prompt.group(1) if prompt else "", "```", ""]
+        for lab, body in re.findall(r"### 答え ([A-Z])\n\n```text\n(.*?)\n```", q, re.S):
+            body = mask(body) if mask else body
+            md += [f"### 答え {lab}", "", "```text", body, "```", ""]
+            md += [f"- [{qid}-{lab}] {ax}：" for ax in AXES_V2] + [f"- [{qid}-{lab}] メモ：", ""]
+    return "\n".join(md) + "\n"
+
+
+def grades_from_phone(md_path: Path, blind_dir: Path) -> dict:
+    """iPhone の用紙から点とメモを読み、grades.tsv（v2）に書く。返すのは数だけ。"""
+    rows: dict = {}
+    bad = 0
+    for line in Path(md_path).read_text(encoding="utf-8").splitlines():
+        m = PHONE_RE.match(line)
+        if not m:
+            continue
+        q, lab, ax, val = m.group(1), m.group(2), m.group(3), m.group(4).strip()
+        r = rows.setdefault((q, lab), {})
+        if ax == "メモ":
+            r["メモ"] = val.replace("\t", " ")
+        elif val in ("0", "1", "2", ""):
+            r[ax] = val
+        else:
+            bad += 1
+            r[ax] = ""
+    lines = ["\t".join(GRADE_FORM_COLS_V2)]
+    for (q, lab) in sorted(rows):
+        r = rows[(q, lab)]
+        lines.append("\t".join([q, lab] + [r.get(ax, "") for ax in AXES_V2] + [r.get("メモ", "")]))
+    out = Path(blind_dir) / "grades.tsv"
+    tmp = out.with_name("grades.tsv.tmp")
+    tmp.unlink(missing_ok=True)
+    _write_private(tmp, "\n".join(lines) + "\n")
+    os.replace(tmp, out)
+    filled = sum(1 for r in rows.values() for ax in AXES_V2 if r.get(ax))
+    return {"答え": len(rows), "点の入った欄": filled, "読めない点": bad,
+            "メモのある答え": sum(1 for r in rows.values() if r.get("メモ"))}
