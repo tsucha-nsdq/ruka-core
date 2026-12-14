@@ -97,6 +97,18 @@ class ChatTest(NoOutsideTestCase):
         self.assertEqual(self.msgs(), [])
         self.assertEqual(chat.load_session("s1")["target"], "mock")
 
+    def test_not_approved_inside_ask_is_stop_not_unknown(self):
+        """呼ぶ直前の関所（CLI の版のずれなど）で止まったら「止めた」（ChatError）。成否不明にしない・何も書かない。"""
+        chat.new_session("s1")
+
+        def refuse(self_, system, user):
+            raise chat.adapters.NotApproved("版のずれ")
+        with mock.patch.object(chat.adapters.MockAdapter, "ask", refuse):
+            with self.assertRaises(chat.ChatError) as cm:
+                chat.say("s1", "こんにちは")
+        self.assertEqual(cm.exception.kind, "not_approved")
+        self.assertEqual(self.msgs(), [])
+
     def test_context_trim_records_dropped(self):
         sys_len = len(context.build("work", "T2", "eval").body)
         chat.new_session("s1", max_context=0)            # 上限を後で決める

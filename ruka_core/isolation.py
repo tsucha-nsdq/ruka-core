@@ -9,6 +9,7 @@ isolation_verified が true の実行環境は、今の囲いの設定・口の�
 from __future__ import annotations
 
 import hashlib
+import os
 import json
 import subprocess
 from datetime import datetime
@@ -31,7 +32,17 @@ def adapter_sha256(target: dict) -> str:
 
 
 def cli_version(argv0: str, timeout: int = 30) -> str:
-    r = subprocess.run([argv0, "--version"], capture_output=True, text=True, timeout=timeout)
+    """CLI の版（--version の 1 行目）。読めなければ "?"。
+    絶対パスのときは、その置き場を PATH の先頭に足して呼ぶ（codex は `#!/usr/bin/env node` なので、
+    launchd の短い PATH では node が見つからず版が読めない＝版のずれとして止まっていた。2026-12-15 R1-G）"""
+    env = None
+    if os.path.isabs(argv0):
+        env = dict(os.environ)
+        env["PATH"] = os.path.dirname(argv0) + os.pathsep + env.get("PATH", "/usr/bin:/bin")
+    try:
+        r = subprocess.run([argv0, "--version"], capture_output=True, text=True, timeout=timeout, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return "?"
     return (r.stdout or r.stderr).strip().splitlines()[0] if r.returncode == 0 and (r.stdout or r.stderr) else "?"
 
 

@@ -349,6 +349,8 @@ def _say(session_id: str, text: str, target: str | None, send: bool, allow_drop:
                                all_msgs, sel)
     except ChatAfterCallError:
         raise
+    except adapters.NotApproved as e:                           # 呼ぶ直前の関所（CLI の版のずれなど）。モデルは呼んでいない
+        raise ChatError(str(e), "not_approved")
     except Exception as e:                                      # noqa: BLE001
         raise ChatAfterCallError(f"モデルを呼んだあとの失敗：{type(e).__name__}") from e
 
