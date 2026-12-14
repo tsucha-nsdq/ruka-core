@@ -491,11 +491,25 @@ def cmd_blind(a, root: Path) -> int:
         import random
         rng = random.Random(a.pick_one)
         groups: dict = {}
+        dropped: dict = {}
         for r in sorted(rows, key=lambda r: (r["問い"], r["実行環境"], r["run_id"])):
-            if r.get("状態") == "ok":
-                groups.setdefault((r["問い"], r["実行環境"]), []).append(r)
+            if r.get("状態") != "ok":
+                continue
+            if a.complete_only:                                 # 人が読んで評価できない答えは選ばない（理由を記録）
+                f = r.get("答えのファイル") or ""
+                text = (state_dir() / f).read_text(encoding="utf-8") if f and not f.startswith("（") else None
+                why = blindmod.incomplete_reason(text)
+                if why:
+                    dropped[why] = dropped.get(why, 0) + 1
+                    continue
+            groups.setdefault((r["問い"], r["実行環境"]), []).append(r)
         rows = [rng.choice(groups[k]) for k in sorted(groups)]
-        extra["選び方"] = {"種": a.pick_one, "選んだ回": {f"{k[0]}/{k[1]}": r["run_id"] for k, r in zip(sorted(groups), rows)}}
+        extra["選び方"] = {"種": a.pick_one, "選んだ回": {f"{k[0]}/{k[1]}": r["run_id"] for k, r in zip(sorted(groups), rows)},
+                         "完成した答えだけ": bool(a.complete_only), "外した答え": dropped}
+        if a.only:
+            missing = [q for q in extra.get("問い", []) for t in {r["実行環境"] for r in rows} if (q, t) not in groups]
+            if missing:
+                raise SystemExit(f"完成した答えが無い問いと条件がある（{len(missing)} 件）。取り直しはしない。問いを選び直す")
     seen = set()
     for r in rows:
         k = (r["問い"], r["実行環境"])
@@ -541,7 +555,8 @@ def cmd_phone_sheet(a, root: Path) -> int:
     rub = (root / "eval" / "rubric-v2.md").read_text(encoding="utf-8")
     axes = rub[rub.index("## 2."):]
     axes = axes[:axes.index("\n- ")] if "\n- " in axes else axes   # 軸の表だけ（条件の説明・ヒントは、採点が終わるまで伏せる）
-    md = blindmod.phone_sheet(Path(a.blind_dir), axes, mask)
+    app = json.loads(Path(a.axes).read_text(encoding="utf-8")) if a.axes else None
+    md = blindmod.phone_sheet(Path(a.blind_dir), axes, mask, {k: set(v) for k, v in app.items() if not k.startswith("_")} if app else None)
     out.write_text(md, encoding="utf-8")
     print(f"用紙を作った：{out}（Vault に無い値を {n['伏せた']} 個伏せた）")
     return 0
@@ -613,11 +628,13 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--only", help="問いの ID をカンマで")
     b.add_argument("--pick-one", type=int, metavar="種", help="問い×実行環境ごとに、複数の回から 1 つを乱数で選ぶ（種を記録）")
     b.add_argument("--rubric", choices=["v1", "v2"], default="v1")
+    b.add_argument("--complete-only", action="store_true", help="人が読んで評価できない答え（道具の記述・hook の混入など）を選ばない")
 
     ps = sub.add_parser("phone-sheet", help="伏せた表から iPhone で書く用紙を作る（対応表は写さない）")
     ps.add_argument("blind_dir")
     ps.add_argument("--out", required=True)
     ps.add_argument("--vault", default=str(Path.home() / "obsidian" / "Omnicore"))
+    ps.add_argument("--axes", help="問いごとに評価できる軸の JSON（eval/blind-axes-v2.json）")
     pg = sub.add_parser("phone-grades", help="iPhone の用紙から点を読んで grades.tsv にする（数だけを表示）")
     pg.add_argument("blind_dir")
     pg.add_argument("--md", required=True)
