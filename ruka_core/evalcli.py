@@ -189,6 +189,10 @@ def payload_for(ctx, case, suffix: str, target: dict) -> tuple[str, str]:
     if target.get("system_mode") == "prepend":
         return "", adapters.compose_prepend(ctx.body, user)
     if target.get("system_mode") == "none":
+        if target.get("eval_memory_prepend"):       # B0′：今のるかのまま、作り物の記憶パックだけを問いの前に付ける（共通人格は渡さない）
+            mem = "\n\n".join(p.body for p in ctx.parts if p.kind == "記憶")
+            if mem:
+                return "", f"【参考：この試験用の記憶（作り物）】\n{mem}\n\n【問い】\n{user}"
         return "", user
     return ctx.body, user
 
