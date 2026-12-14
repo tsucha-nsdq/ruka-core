@@ -439,3 +439,39 @@ class CrossProcessTest(NoOutsideTestCase):
             self.assertEqual(mine, [f"p{k}-{i}" for i in range(10)])
         for a, b in zip(rows[0::2], rows[1::2]):                # 発言と返事が対になっている
             self.assertEqual((a["speaker"], b["speaker"], b["seq"]), (chat.USER, chat.BOT, a["seq"] + 1))
+
+
+class R1MemoryTest(NoOutsideTestCase):
+    """R1：架空の記憶をモックでない送り先に送るのは、確定した中身の sha256 が送り先の印と一致するときだけ。"""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.dict(os.environ, {"RUKA_CHAT_STATE": str(self.tmp / "state")})
+        p.start()
+        self.addCleanup(p.stop)
+        self.store = self.tmp / "mem"
+        (self.store / "m").mkdir(parents=True)
+        (self.store / chat.FICTIONAL_MARK).write_text("作り物\n", encoding="utf-8")
+        (self.store / "m" / "m-x.md").write_text("---\nid: \"m-x\"\n---\n", encoding="utf-8")
+
+    def test_digest_must_match(self):
+        d = chat.store_digest(self.store)
+        chat._check_fictional_memory("claude-cli", {"fictional_memory": {"sha256": d}}, self.store)   # 通る
+        with self.assertRaises(chat.ChatError):
+            chat._check_fictional_memory("claude-cli", {}, self.store)                                  # 印が無い
+        (self.store / "m" / "m-x.md").write_text("---\nid: \"m-x\"\n---\n変えた\n", encoding="utf-8")
+        with self.assertRaises(chat.ChatError):
+            chat._check_fictional_memory("claude-cli", {"fictional_memory": {"sha256": d}}, self.store)  # 中身が変わった
+
+    def test_real_target_without_mark_refused(self):
+        chat.new_session("r1-d", target="mock", pack="none", trial="R1", memory_store=self.store)
+        with self.assertRaises(chat.ChatError) as e:
+            chat.say("r1-d", "やあ", target="claude-cli", send=True)
+        self.assertEqual(e.exception.kind, "not_approved")
+
+    def test_pack_none_has_no_memory_part(self):
+        info = chat.new_session("r1-a", pack="none", trial="R1")
+        self.assertEqual(info["pack"], "none")
+        self.assertEqual(info["trial"], "R1")
+        with self.assertRaises(chat.ChatError):
+            chat.new_session("x1", pack="other")

@@ -1010,3 +1010,22 @@ class PlaywrightLayoutTest(unittest.TestCase):
         self.assertLessEqual(d["pageScroll"], 1)                                  # ページ全体はスクロールしない
         self.assertEqual((d["list"], d["detail"]), ("auto", "auto"))              # 列ごとに別々にスクロール
         self.assertTrue(d["composeInside"])
+
+
+class R1TrialTest(SayTest):
+    """R1：試験の印（trial=R1）がある会話だけ、プロジェクトの資料なしでも書ける。ふだんの資料なしの会話は今までどおり断る。"""
+
+    def test_trial_chat_without_project(self):
+        chat.new_session("r1-c", pack="none", trial="R1")
+        (self.tmp / "console" / "allow.json").write_text(json.dumps({"chats": ["pj", "plain", "r1-c"]}), encoding="utf-8")
+        self.assertEqual(self.post("plain").status_code, 403)                       # ふだんの資料なしは今までどおり
+        r = self.post("r1-c", {"text": "ただいま", "key": "key-r1c-0001"})
+        self.assertEqual(r.status_code, 200)
+        system, user = self.calls[-1]
+        self.assertNotIn("記憶（評価用", system)                                    # パックなし（本文の見出し）
+        self.assertNotIn("相談の決まり", system)                                   # 資料なし＝相談の決まりなし
+        self.assertNotIn("プロジェクトの資料", system)
+
+    def test_trial_needs_r1_prefix(self):
+        with self.assertRaises(chat.ChatError):
+            chat.new_session("c-r1", pack="none", trial="R1")
