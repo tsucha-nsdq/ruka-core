@@ -225,6 +225,8 @@ class CommandAdapter:
                 rid = getattr(self, "last_request_id", None) or f"req-{uuid.uuid4().hex[:8]}"
                 self.last_request_id = rid
                 req = {"request_id": rid, "system": system, "user": user}
+                if self.target.get("eval_model"):           # eval-codex が許した一覧の中のモデル（R1-G）
+                    req["model"] = self.target["eval_model"]
                 if self.target.get("json_trace"):          # 実行したコマンドの記録も返してもらう（カナリア・L1 の判定のため）
                     req["trace"] = True
                 stdin = json.dumps(req, ensure_ascii=False)
