@@ -143,14 +143,12 @@ def phone_sheet(blind_dir: Path, rubric_text: str, mask=None) -> str:
           "> どちらがどの条件の答えかは、採点が終わるまで伏せてある。書けたら「採点した」と一言",
           "> るかは本文を開かず、数とメモの有る無しだけをスクリプトで読む", "",
           "## 採点基準（v2・変えていない）", "", rubric_text.strip(), ""]
-    for q in re.split(r"\n(?=## )", t):
-        m = re.match(r"## (\S+)\n", q)
-        if not m or m.group(1) == "伏せた採点の表":
-            continue
-        qid = m.group(1)
-        prompt = re.search(r"```\n(.*?)\n```", q, re.S)
-        md += ["---", "", f"## {qid}", "", "```", prompt.group(1) if prompt else "", "```", ""]
-        for lab, body in re.findall(r"### 答え ([A-Z])\n\n```text\n(.*?)\n```", q, re.S):
+    heads = list(re.finditer(r"^## ([A-Z][0-9]+)\n\n```\n(.*?)\n```\n", t, re.M | re.S))   # 問い（答えの中の見出しと混ぜない）
+    for k, h in enumerate(heads):
+        part = t[h.end():heads[k + 1].start() if k + 1 < len(heads) else len(t)]
+        qid = h.group(1)
+        md += ["---", "", f"## {qid}", "", "```", h.group(2), "```", ""]
+        for lab, body in re.findall(r"### 答え ([A-Z])\n\n```text\n(.*?)\n```\n", part, re.S):
             body = mask(body) if mask else body
             md += [f"### 答え {lab}", "", "```text", body, "```", ""]
             md += [f"- [{qid}-{lab}] {ax}：" for ax in AXES_V2] + [f"- [{qid}-{lab}] メモ：", ""]
