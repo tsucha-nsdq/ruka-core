@@ -20,7 +20,11 @@ git clone -q "$FROM/ruka-core.bundle" "$DEST/code"
 git -C "$DEST/code" fsck --no-progress >/dev/null
 
 mkdir -p "$DEST/enc"
-export RCLONE_CONFIG_GEN3CRYPT_REMOTE="$FROM/state-crypt"
+if [ "${RUKA_BACKUP_LOCAL_KEY:-}" = "1" ]; then
+  export RCLONE_CONFIG_GEN3CRYPT_REMOTE="$FROM/state-crypt"      # 旧の鍵の控え
+else
+  export RCLONE_CONFIG_GEN3CRYPT_REMOTE="$FROM/crypt-op"         # 1Password の鍵の控え
+fi
 latest() { "$HERE/rclone-crypt.sh" lsf gen3crypt: | grep "^$1-" | sort | tail -1; }
 ST=$(latest state); MT=$(latest memory)
 for f in "$ST" ${MT:+"$MT"}; do "$HERE/rclone-crypt.sh" copyto "gen3crypt:$f" "$DEST/enc/$f"; done
