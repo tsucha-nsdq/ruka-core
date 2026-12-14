@@ -329,7 +329,10 @@ def _hits(tags, text: str) -> list[str]:
     for t in tags or []:
         if not t:
             continue
-        if t in text or (len(t) >= 2 and t[-1] in VERB_ENDINGS and t[:-1] in text):
+        stem = t[:-1]
+        # 語尾を外して当てるのは、残りに漢字があるか 2 文字以上のときだけ（「いつ」→「い」が何にでも当たっていた。2026-12-14）
+        stem_ok = len(t) >= 2 and t[-1] in VERB_ENDINGS and (re.search(r"[\u4e00-\u9fff]", stem) or len(stem) >= 2)
+        if t in text or (stem_ok and stem in text):
             out.append(t)
     return out
 
