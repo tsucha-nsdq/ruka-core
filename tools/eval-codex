@@ -27,7 +27,13 @@ import tempfile
 
 CODEX = "/opt/homebrew/bin/codex"
 MODEL = "gpt-6.2-sol"                              # 何も指定が無いときのモデル（今までどおり）
-MODELS = ("gpt-6.2-sol", "gpt-6.2-astra")          # 選んでよいモデル（2026-12-15 R1-G。これ以外は断る）
+MODELS = ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra")   # 選んでよいモデル（2026-12-15 R1-G。これ以外は断る。6.3 は Codex 0.177 から）
+# 最小の Codex（R1-G の F）：Codex が足す指示を設定で外し、基本の指示を system（るかの芯）に置き換える。
+# Codex 0.177.4 で `codex debug prompt-input` で確かめた：残るのは multi_agent の役の説明（約 2,400 字）だけ
+MINIMAL_CONFIG = ("include_permissions_instructions=false", "include_apps_instructions=false",
+                  "include_environment_context=false", "include_collaboration_mode_instructions=false",
+                  "skills.include_instructions=false")
+MINIMAL_DISABLE = ("multi_agent", "deferred_tool_world_state")
 EFFORTS = ("low", "high")                          # 選んでよい推論の強さ（2026-12-15 R1-G の D・E）。指定が無いときは何も付けない＝モデルの既定（どちらも low）
 MAX_INPUT = 64 * 1024
 TIMEOUT = 600
@@ -98,7 +104,7 @@ def main(stdin=sys.stdin, run=subprocess.run) -> int:
         req = json.loads(raw)
     except ValueError:
         return fail("入力が JSON でない")
-    if not isinstance(req, dict) or set(req) - {"request_id", "system", "user", "trace", "model", "effort"}:
+    if not isinstance(req, dict) or set(req) - {"request_id", "system", "user", "trace", "model", "effort", "minimal"}:
         return fail("入力の項目が違う")
     rid, system, user = req.get("request_id"), req.get("system", ""), req.get("user")
     if not isinstance(rid, str) or not RID.fullmatch(rid):
@@ -111,6 +117,9 @@ def main(stdin=sys.stdin, run=subprocess.run) -> int:
     effort = req.get("effort")
     if effort is not None and effort not in EFFORTS:
         return fail("選べない推論の強さ")
+    minimal = req.get("minimal", False)
+    if not isinstance(minimal, bool):
+        return fail("minimal は true か false")
     trace = req.get("trace", False)
     if not isinstance(trace, bool):
         return fail("trace は true か false")
@@ -119,11 +128,25 @@ def main(stdin=sys.stdin, run=subprocess.run) -> int:
     os.chmod(work, 0o700)
     try:
         out = os.path.join(work, "answer.txt")
-        prompt = (system + SEP + user) if system else user
+        if minimal:                                   # 芯は基本の指示の場所へ。発話は相手の発話だけ
+            if not system:
+                return fail("minimal には system が要る")
+            inst = os.path.join(work, "instructions.md")
+            fd = os.open(inst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(system)
+            prompt = user
+        else:
+            prompt = (system + SEP + user) if system else user
         argv = [CODEX, "exec", "-m", model, "--ignore-user-config", "--ignore-rules", "-s", "read-only",
                 "--ephemeral", "--skip-git-repo-check", "--json", "-C", work, "-o", out]
         if effort is not None:
             argv += ["-c", f"model_reasoning_effort={effort}"]
+        if minimal:
+            for c in MINIMAL_CONFIG + (f"model_instructions_file={inst}",):
+                argv += ["-c", c]
+            for feat in MINIMAL_DISABLE:
+                argv += ["--disable", feat]
         argv.append(prompt)
         try:
             r = run(argv, capture_output=True, text=True, timeout=TIMEOUT, cwd=work, env=clean_env(home, work),
@@ -145,6 +168,8 @@ def main(stdin=sys.stdin, run=subprocess.run) -> int:
         res = {"ok": True, "text": text, "model": model, "tokens": tokens, "request_id": rid}
         if effort is not None:
             res["effort"] = effort
+        if minimal:
+            res["minimal"] = True
         if isinstance(tr["usage"], dict):              # 使用量（数だけ）。推論のトークンで high が効いたかを確かめる
             res["usage"] = {k: v for k, v in tr["usage"].items() if isinstance(v, int)}
         if trace:
