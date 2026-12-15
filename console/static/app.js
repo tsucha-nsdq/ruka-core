@@ -488,7 +488,7 @@ function restoreText(p) {
 function updateCompose() {
   const on = view === "chats" && current;
   document.getElementById("compose").hidden = !on;
-  if (composeSid !== current) document.getElementById("say-label").hidden = true;   // 別の会話に移ったら、確かめの案内は消す
+  if (composeSid !== current) { document.getElementById("say-label").hidden = true; document.getElementById("say-fold").hidden = true; }   // 別の会話に移ったら、確かめの案内は消す
   showUnknown();
   if (!on) return;
   const p = pendings[current];
@@ -539,7 +539,11 @@ async function handleResult(p, r, j, fromInquiry) {
     if (live) dropPending(p);   // モデルは呼んでいない。直して押せば新しいキーで送る
     restoreText(p);             // 送らなかった文は入力欄に戻す（消さない）
     settled = true;
-    if (currentIsMain && j.message === NEEDS_LABEL) {
+    if (currentIsMain && j.message === CONTEXT_FULL) {
+      foldReset();
+      document.getElementById("say-fold").hidden = false;
+      sayStatus("まだ送っていない。上で古いところを要約にたたむと送れる");
+    } else if (currentIsMain && j.message === NEEDS_LABEL) {
       document.getElementById("say-label").hidden = false;
       sayStatus("まだ送っていない。下の「確かめて送る」で送れる");
     } else sayStatus("送らなかった。" + (j.message || "") + "（直して押すと新しいキーで送る" + (currentIsMain ? "。上でシェルを替えて送り直してもいい" : "") + "）");
@@ -695,3 +699,41 @@ document.querySelectorAll("#tabs button").forEach(b => {
 
 renderList();
 setInterval(() => { renderList(); }, 15000);
+
+// 本線の会話：文脈の上限で止まったら、古いところを要約にたたむ（今のシェルが下書き → つーちゃが読んで承認 → 送り直す）
+const CONTEXT_FULL = "文脈の上限";
+let foldDraft = null;
+function foldReset() {
+  foldDraft = null;
+  document.getElementById("say-fold-make").hidden = false;
+  document.getElementById("say-fold-make").disabled = false;
+  for (const id of ["say-fold-draft", "say-fold-ok", "say-fold-no"]) document.getElementById(id).hidden = true;
+}
+document.getElementById("say-fold-make").onclick = async () => {
+  const sid = current;
+  if (!sid || busy) return;
+  const b = document.getElementById("say-fold-make");
+  b.disabled = true;
+  sayStatus("要約の下書きを作ってもらってる…");
+  const res = await postJSON("/ruka-console/api/chats/" + encodeURIComponent(sid) + "/summarize", {});
+  if (current !== sid) return;
+  if (!res.r.ok) { b.disabled = false; sayStatus(res.j.message || "下書きを作れなかった（" + res.r.status + "）"); return; }
+  foldDraft = res.j.draft_id;
+  const pre = document.getElementById("say-fold-draft");
+  pre.textContent = "#" + res.j.covers_from + "〜#" + res.j.covers_until + " の要約（下書き）\n" + res.j.text;
+  pre.hidden = false;
+  b.hidden = true;
+  document.getElementById("say-fold-ok").hidden = false;
+  document.getElementById("say-fold-no").hidden = false;
+  sayStatus("下書きを読んで、よければ「この要約でたたんで送る」");
+};
+document.getElementById("say-fold-no").onclick = () => { foldReset(); document.getElementById("say-fold").hidden = true; sayStatus("たたまなかった（送ってもいない）"); };
+document.getElementById("say-fold-ok").onclick = async () => {
+  const sid = current;
+  if (!sid || !foldDraft || busy) return;
+  const res = await postJSON("/ruka-console/api/chats/" + encodeURIComponent(sid) + "/summary/approve", { draft_id: foldDraft });
+  if (!res.r.ok) { sayStatus(res.j.message || "承認できなかった（" + res.r.status + "）"); return; }
+  foldReset();
+  document.getElementById("say-fold").hidden = true;
+  await sendSay();
+};

@@ -694,6 +694,49 @@ async def main_label(sid: str, request: Request):
     return {"ok": True, "sensitivity": lab["sensitivity"], "covers_until": lab["covers_until"]}
 
 
+@app.post(PREFIX + "/api/chats/{sid}/summarize")
+async def main_summarize(sid: str, request: Request):
+    """本線の会話：古いところ（最近の 4 発言を残す）の要約の下書きを、今のシェルに作ってもらう。会話には入れない（承認で入る）。"""
+    bad = _write_guard(request)
+    if bad:
+        return bad
+    _main_session(sid)
+    if _busy(sid):
+        return JSONResponse({"error": "busy", "message": "返事待ちの送信がある。返事が来てから"}, status_code=409)
+    try:
+        d = await run_in_threadpool(chat.summarize, sid, None, True, 4)
+    except chat.ChatError as e:                                  # 送る前に止めた
+        msg = STOP_REASONS.get(getattr(e, "kind", ""), "要約を作れなかった（送る前に止めた）")
+        return JSONResponse({"error": "stopped", "message": msg}, status_code=422)
+    except Exception:                                           # noqa: BLE001  呼んだあとの失敗。下書きは無い
+        return JSONResponse({"error": "failed", "message": "要約の下書きを作れなかった"}, status_code=502)
+    return {"draft_id": d["draft_id"], "covers_from": d["covers_from"], "covers_until": d["covers_until"],
+            "text": chat.draft_text(d) or d.get("raw", "")}
+
+
+@app.post(PREFIX + "/api/chats/{sid}/summary/approve")
+async def main_summary_approve(sid: str, request: Request):
+    """人（つーちゃ）が要約の下書きを承認して、会話にたたむ。"""
+    bad = _write_guard(request)
+    if bad:
+        return bad
+    _main_session(sid)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON ではない")
+    did = body.get("draft_id") if isinstance(body, dict) else None
+    if not isinstance(did, str) or not chat.DRAFT_ID_RE.fullmatch(did):
+        raise HTTPException(400, "draft_id の形が違う")
+    if _busy(sid):
+        return JSONResponse({"error": "busy", "message": "返事待ちの送信がある。返事が来てから"}, status_code=409)
+    try:
+        row = await run_in_threadpool(chat.approve, sid, did, "つーちゃ（Console）")
+    except chat.ChatError:
+        return JSONResponse({"error": "stopped", "message": "承認できなかった（下書きが古い・もう使った など）"}, status_code=422)
+    return {"ok": True, "covers_until": row.get("covers_until")}
+
+
 @app.post(PREFIX + "/api/chats/{sid}/say")
 async def say(sid: str, request: Request):
     if request.headers.get("x-ruka-console") != "1" or not _origin_ok(request):

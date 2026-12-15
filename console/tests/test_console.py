@@ -76,6 +76,8 @@ class ConsoleTest(unittest.TestCase):
                 writes.append((r.path, tuple(sorted(r.methods))))
         self.assertEqual(sorted(writes), [("/ruka-console/api/chats/{sid}/label", ("POST",)),
                                           ("/ruka-console/api/chats/{sid}/say", ("POST",)),
+                                          ("/ruka-console/api/chats/{sid}/summarize", ("POST",)),
+                                          ("/ruka-console/api/chats/{sid}/summary/approve", ("POST",)),
                                           ("/ruka-console/api/chats/{sid}/target", ("POST",)),
                                           ("/ruka-console/api/devices/register", ("POST",))])
         self.assertEqual(self.client.post("/ruka-console/api/chats", headers=H).status_code, 405)
@@ -170,7 +172,7 @@ class ConsoleTest(unittest.TestCase):
         self.assertIn("crypto.randomUUID()", js)
         self.assertIn("X-Ruka-Console", js)
         self.assertEqual(js.count('method: "POST"'), 2)                 # say と、本線の会話の postJSON（切り替え・履歴の確かめ）だけ
-        self.assertEqual(sorted(set(re.findall(r'"/(target|label)"', js))), ["label", "target"])
+        self.assertEqual(sorted(set(re.findall(r'"/(target|label|summarize|summary/approve)"', js))), ["label", "summarize", "summary/approve", "target"])
         self.assertIn("busy", js)                                  # 二度押しは無効
         self.assertNotIn("出典の無い数", js)                         # 赤字の警告にしない
         for bad in ("new Function", "setAttribute(", "href", ".src", "srcdoc", "insertAdjacent", "javascript:"):
@@ -1120,3 +1122,36 @@ class MainLineTest(SayTest):
         with mock.patch.object(console_app, "_busy", lambda sid: True):
             self.assertEqual(self.sw("mock-keigo").status_code, 409)             # 返事待ちのあいだは替えない
         self.assertEqual(chat.read_switches("main"), [])
+
+
+class MainFoldTest(MainLineTest):
+    """本線の会話：文脈の上限で止まったら、要約の下書き → 人が承認 → 送れる。要約を作るときも履歴の確かめが効く。"""
+
+    def test_fold_flow(self):
+        info = chat.load_session("main")
+        self.assertEqual(info["max_context_chars"], chat.MAIN_MAX_CONTEXT)
+        for i in range(4):
+            self.assertEqual(self.post("main", {"text": f"話その{i}" + "あ" * 30, "key": f"key-fold-{i:04d}"}).status_code, 200)
+        info = chat.load_session("main")
+        info["max_context_chars"] = len(chat.render_history(chat.read_messages("main"))) + 1500   # 上限を当てる（芯＋役が 1,500 字台）
+        chat._write_json(chat.session_dir("main") / "session.json", info)
+        r = self.post("main", {"text": "まだ続く" + "い" * 30, "key": "key-fold-9999"})
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(r.json()["message"], console_app.STOP_REASONS["context"])
+        self.reply = "決まったこと：\n- 続ける [#1]\n未決：\n- なし\n要旨：短い話"
+        d = self.client.post("/ruka-console/api/chats/main/summarize", json={}, headers=SAY_H)
+        self.assertEqual(d.status_code, 200)
+        self.assertIn("続ける", d.json()["text"])
+        self.assertEqual(self.client.post("/ruka-console/api/chats/main/summary/approve", json={"draft_id": "bad"}, headers=SAY_H).status_code, 400)
+        a = self.client.post("/ruka-console/api/chats/main/summary/approve", json={"draft_id": d.json()["draft_id"]}, headers=SAY_H)
+        self.assertEqual(a.status_code, 200)
+        self.reply = "続きだよ"
+        self.assertEqual(self.post("main", {"text": "まだ続く" + "い" * 30, "key": "key-fold-a001"}).status_code, 200)
+
+    def test_summarize_respects_label(self):
+        for i in range(3):
+            self.post("main", {"text": f"ただいま{i}", "key": f"key-fl-{i:04d}"})
+        self.assertEqual(self.sw("mock-keigo").status_code, 200)
+        r = self.client.post("/ruka-console/api/chats/main/summarize", json={}, headers=SAY_H)
+        self.assertEqual(r.status_code, 422)                                       # 確かめていない行を、要約のためにも送らない
+        self.assertEqual(r.json()["message"], console_app.STOP_REASONS["needs_label"])
