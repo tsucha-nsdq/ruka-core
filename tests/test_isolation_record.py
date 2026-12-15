@@ -153,3 +153,9 @@ class CliVersionPathTest(NoOutsideTestCase):
                 self.assertEqual(isolation.cli_version("/nope/codex"), "?")
         with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 127, "", "env: node: No such file")):
             self.assertEqual(isolation.cli_version("/nope/codex"), "?")
+
+
+class AccountExceptionScopeTest(NoOutsideTestCase):
+    def test_exception_targets_are_the_approved_two(self):
+        from ruka_core import canarycli
+        self.assertEqual(canarycli.ACCOUNT_EXCEPTION_TARGETS, ("claude-cli", "claude-opus55-med"))
