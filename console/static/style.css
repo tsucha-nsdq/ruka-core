@@ -75,10 +75,10 @@ details summary { color: var(--accent); cursor: pointer; font-size: 12px; }
   /* 横のスワイプで画面が左右にずれないように、横の動きは受け付けない（縦のスクロールと指での拡大はそのまま）。
      見えている範囲を横に追いかけると、スワイプのたびに震えた（12-15） */
   html, body, main, #right, #detail, #list, #compose { touch-action: pan-y pinch-zoom; overflow-x: hidden; }
-  nav { order: 3; flex: none; display: flex; padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+  nav { order: 3; flex: none; display: flex; padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
     border-right: 0; border-top: 1px solid var(--line); overflow: visible; }
   nav h1 { display: none; }
-  nav button { text-align: center; flex: 1; }
+  nav button { text-align: center; flex: 1; padding: 6px 4px; font-size: 13px; white-space: nowrap; }  /* 下のメニューは細く 1 行 */
   main { order: 1; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
   #pick-toggle:not([hidden]) { display: block; flex: none; width: 100%; text-align: left; background: none; border: 0;
     border-bottom: 1px solid var(--line); color: var(--dim); font: inherit; font-size: 13px; padding: 6px 12px; cursor: pointer; }
