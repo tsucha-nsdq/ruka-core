@@ -185,7 +185,7 @@ function fillCite(panel, sids, m, current) {
 
 function renderMessage(m, current, sid) {
   const ck = sid + ":" + m.seq;
-  const box = el("div", "msg");
+  const box = el("div", "msg " + (m.model ? "ruka" : "user"));   // 返事（るか）は左・自分（つーちゃ）の発言は右
   box.appendChild(el("div", "who", m.speaker + (m.model ? "（" + m.model + "）" : "") + "  " + m.time));
   const panel = el("div", "cite-panel");
   if (m.model) {
@@ -216,6 +216,19 @@ async function renderProject() {
   if (p.blocked) detail.appendChild(el("p", "note", p.message));
   else detail.appendChild(renderMarkdown(p.text));
 }
+
+// スマホでは、会話を開いているあいだ一覧を畳む（開いている会話を読みやすくする）。「会話を選ぶ」で開閉
+let pickerOpen = false;
+
+function syncPicker() {
+  const on = (view === "chats" || view === "council") && !!current;
+  const btn = document.getElementById("pick-toggle");
+  btn.hidden = !on;
+  btn.textContent = (view === "chats" ? "会話を選ぶ " : "議題を選ぶ ") + (pickerOpen ? "▴" : "▾");
+  document.body.classList.toggle("pick-collapsed", on && !pickerOpen);
+}
+
+document.getElementById("pick-toggle").onclick = () => { pickerOpen = !pickerOpen; syncPicker(); };
 
 async function renderList() {
   const list = document.getElementById("list");
@@ -265,7 +278,7 @@ async function renderList() {
         : ["残り " + r.open_count, "回 " + r.rounds.join(","), r.yen.toFixed(2) + " 円", r.stop ? "STOP" : ""]
             .filter(Boolean).join(" ・ ");
       const title = view === "chats" ? r.id : r.question;
-      const b = item(title, sub, () => { current = r.id; renderList(); }, current === r.id);
+      const b = item(title, sub, () => { current = r.id; pickerOpen = false; renderList(); }, current === r.id);
       if (view === "council") {
         b.insertBefore(el("div", "card-head", "結論：" + (r.conclusion ? r.conclusion + (r.conclusion_approved ? "（承認済み）" : "（未承認）") : "まだ無い")),
           b.children[1]);
@@ -277,6 +290,7 @@ async function renderList() {
     if (!current && view === "chats" && rows.length) current = rows[0].id;
     if (current) renderDetail();
     updateCompose();
+    syncPicker();
   } catch (e) {
     if (e.message === "401") return;                             // showUnregistered が出している
     clear(list);
@@ -284,7 +298,7 @@ async function renderList() {
   }
 }
 
-async function renderDetail() {
+async function renderDetail(toEnd) {
   const detail = document.getElementById("detail");
   updateCompose();
   if (view === "status" || view === "project" || !current) return;
@@ -312,6 +326,7 @@ async function renderDetail() {
       });
       if (d.summary) detail.appendChild(block("承認済みの要約（#" + d.summary.covers_from + "〜#" + d.summary.covers_until + "・" + d.summary.approved_by + "）", d.summary.text));
       d.messages_list.forEach(m => detail.appendChild(renderMessage(m, d.current_sha256 || {}, d.id)));
+      syncBubble(toEnd);
     } else {
       detail.appendChild(el("p", "note", "承認は Suzune で（この画面からはできません）"));
       detail.appendChild(block("問い", d.question));
@@ -373,6 +388,36 @@ function dropPending(p) {
   }
 }
 
+// 送った直後の自分の発言（記録に載るまでの仮の吹き出し）。会話（sid）ごとに 1 つ：{text, state: "sending"|"waiting"|"unknown"|"failed"}
+// 待ち（pendings）だけ残っていて開き直した場合も、待ちから作る
+const BUBBLE_NOTE = { sending: "送信中…", waiting: "返事待ち", unknown: "成否不明", failed: "送信失敗（下の欄に戻した）" };
+const sentView = {};
+
+function setSent(p, state) { sentView[p.sid] = { text: p.text, state: state }; syncBubble(true); }
+
+function syncBubble(toEnd) {
+  const detail = document.getElementById("detail");
+  const old = document.getElementById("sent-bubble");
+  if (old) old.remove();
+  if (view !== "chats" || !current) return;
+  const p = pendings[current];
+  const s = sentView[current] || (p ? { text: p.text, state: p.unknown ? "unknown" : "waiting" } : null);
+  if (s) {
+    const box = el("div", "msg user sent " + s.state);
+    box.id = "sent-bubble";
+    box.appendChild(el("div", "who", "つーちゃ  " + BUBBLE_NOTE[s.state]));
+    box.appendChild(el("pre", "", s.text));
+    detail.appendChild(box);
+  }
+  if (toEnd) detail.scrollTop = detail.scrollHeight;
+}
+
+// 返事が来ていないとき、送った文を入力欄に戻す（欄に別の文があれば触らない）。失敗しても文が消えない
+function restoreText(p) {
+  const box = document.getElementById("say-text");
+  if (current === p.sid && !box.value) box.value = p.text;
+}
+
 function updateCompose() {
   const on = view === "chats" && current;
   document.getElementById("compose").hidden = !on;
@@ -380,7 +425,8 @@ function updateCompose() {
   if (!on) return;
   const p = pendings[current];
   const box = document.getElementById("say-text");
-  if (p && composeSid !== current && !box.value) box.value = p.text;
+  const back = p ? p.text : (sentView[current] && sentView[current].state === "failed" ? sentView[current].text : "");
+  if (back && composeSid !== current && !box.value) box.value = back;
   composeSid = current;
   if (!openInquiryDone) {
     openInquiryDone = true;
@@ -402,37 +448,43 @@ function showUnknown() {
 
 // 確定（完了・失敗）したら true を返す。それ以外（処理中・不明・通信の失敗・5xx・受付記録なし）は待ちを残す
 async function handleResult(p, r, j, fromInquiry) {
-  const box = document.getElementById("say-text");
   const live = pendings[p.sid] === p;
   let settled = false;
   if (r.status === 202) {
+    setSent(p, "waiting");
     sayStatus("処理中。少し待ってから「記録を確かめた」か送信を押すと、同じキーで確かめる（二重には送らない）");
   } else if (j.status === "完了") {
-    if (current === p.sid && box.value.trim() === p.text) box.value = "";
     if (live) dropPending(p);
+    delete sentView[p.sid];
     settled = true;
     sayStatus("返事が来た");
-    await renderDetail();
+    await renderDetail(true);
   } else if (j.status === "不明") {
+    setSent(p, "unknown");
     if (live) {
       p.unknown = true;   // 自動では再送しない・キーも替えない。人が記録を確かめて押したときに新しいキー
       savePendings();
     }
     sayStatus(j.message || "モデルを呼んだかどうか分からない。");
   } else if (j.status === "失敗") {
+    setSent(p, "failed");
     if (live) dropPending(p);   // モデルは呼んでいない。直して押せば新しいキーで送る
     settled = true;
     sayStatus("送らなかった。" + (j.message || "") + "（直して押すと新しいキーで送る）");
   } else if (j.status === "処理中あり") {
+    setSent(p, "failed");
     if (live) dropPending(p);   // このキーは受け付けられていない（モデルは呼んでいない）
     sayStatus((j.message || "この会話で処理中の送信がある") + "。終わってからもう一度送る");
   } else if (fromInquiry && r.status === 404) {
+    setSent(p, "failed");
     sayStatus(j.status === "会話なし" ? (j.message || "この会話は無い")
       : (j.message || "受付の記録が無い") + "。同じ内容で押すと、同じキーで送る");
   } else {
+    setSent(p, "failed");
     sayStatus((fromInquiry ? "照会できなかった（" : "送れなかった（") + r.status + (j.detail ? "：" + j.detail : "") +
       "）。同じ内容でもう一度押すと、同じキーで確かめる");
   }
+  if (!settled) restoreText(p);   // 完了以外は、送った文を欄に戻す（同じ内容で押せば同じキーで確かめる）
   showUnknown();
   return settled;
 }
@@ -495,6 +547,8 @@ async function sendSay() {
         return;
       }
     }
+    box.value = "";                     // 送った文は欄から消し、会話に「送信中」として出す。失敗したら欄に戻す
+    setSent(p, "sending");
     showUnknown();
     sayStatus("送信中…");
     try {
@@ -507,6 +561,8 @@ async function sendSay() {
       try { j = await r.json(); } catch (e) { j = {}; }
       await handleResult(p, r, j, false);
     } catch (e) {
+      setSent(p, "failed");
+      restoreText(p);
       sayStatus("通信できなかった。同じ内容でもう一度押すと、同じキーで再送する");
     }
   } finally {
