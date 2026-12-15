@@ -191,6 +191,36 @@
       "history_label_required": true, "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
       "承認待ち": "段 4（鍵・sshd の追加の設定・eval-codex の配置）の承認と実施、カナリア（別の承認）が先。外側の OS の囲いはかけない（Codex の囲いと入れ子になるため）"
     },
+
+    "gpt-user-high-min": {
+      "label": "G1-high-min：GPT-6.2-Sol・推論 high・最小の Codex（芯を基本の指示に置き換え・Codex の足す指示を外す。R1-G の F 用）",
+      "adapter": "command", "isolation_mode": "eval-user", "json_trace": true,
+      "version_argv0": "/opt/homebrew/bin/codex",
+      "argv": ["ssh", "-i", "~/.ssh/ruka-eval-codex", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+               "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+               "-o", "ForwardX11=no", "-o", "RequestTTY=no", "-T", "ruka-eval@127.0.0.1"],
+      "system_mode": "json", "output": "eval-codex-json",
+      "route": "cli", "harness": "ssh+eval-codex+codex", "vendor": "openai", "model": "gpt-6.2-sol", "eval_model": "gpt-6.2-sol", "eval_effort": "high", "eval_minimal": true,
+      "tier": "T2", "inner_prompt": true, "cost_basis": "定額",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "history_label_required": true, "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "承認待ち": "段 4（鍵・sshd の追加の設定・eval-codex の配置）の承認と実施、カナリア（別の承認）が先。外側の OS の囲いはかけない（Codex の囲いと入れ子になるため）"
+    },
+
+    "gpt-user-astra63-high": {
+      "label": "G1-Astra63-high：GPT-6.3-Astra・推論 high（評価専用ユーザー ruka-eval の Codex。R1-G の G 用）",
+      "adapter": "command", "isolation_mode": "eval-user", "json_trace": true,
+      "version_argv0": "/opt/homebrew/bin/codex",
+      "argv": ["ssh", "-i", "~/.ssh/ruka-eval-codex", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+               "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+               "-o", "ForwardX11=no", "-o", "RequestTTY=no", "-T", "ruka-eval@127.0.0.1"],
+      "system_mode": "json", "output": "eval-codex-json",
+      "route": "cli", "harness": "ssh+eval-codex+codex", "vendor": "openai", "model": "gpt-6.3-astra", "eval_model": "gpt-6.3-astra", "eval_effort": "high",
+      "tier": "T2", "inner_prompt": true, "cost_basis": "定額",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "history_label_required": true, "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "承認待ち": "段 4（鍵・sshd の追加の設定・eval-codex の配置）の承認と実施、カナリア（別の承認）が先。外側の OS の囲いはかけない（Codex の囲いと入れ子になるため）"
+    },
     "claude-api": {
       "label": "声のるかの今の形（API・従量）",
       "adapter": "unimplemented",

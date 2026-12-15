@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 import io
+import os
 import json
 import subprocess
 from unittest import mock
@@ -228,7 +229,7 @@ class EvalCodexModelTest(NoOutsideTestCase):
         self.assertNotIn("model_reasoning_effort", " ".join(seen["argv"]))       # 推論の強さは指定しない（既定）
 
     def test_other_models_refused_without_running(self):
-        for bad in ("gpt-6.3-astra", "o3", "", 1):
+        for bad in ("gpt-6.4-astra", "gpt-6.3-sol", "o3", "", 1):
             code, res, seen = run_ec({"request_id": "r-m3", "user": "問い", "model": bad})
             self.assertNotEqual(code, 0)
             self.assertEqual(seen, {})                                          # codex を呼んでいない
@@ -301,3 +302,69 @@ class EvalEffortAdapterTest(NoOutsideTestCase):
         r = adapters.parse_eval_codex_json(json.dumps({"ok": True, "text": "やっほ", "model": "gpt-6.2-sol", "request_id": "q1",
                                                        "effort": "high", "usage": {"reasoning_output_tokens": 42}}), rid="q1")
         self.assertEqual((r.meta["effort"], r.meta["usage"]), ("high", {"reasoning_output_tokens": 42}))
+
+
+class EvalCodexMinimalTest(NoOutsideTestCase):
+    """R1-G の F：最小の Codex。芯は基本の指示の場所（0600 のファイル）へ、発話は相手の発話だけ。指定が無ければ今まで通り。"""
+
+    def test_minimal_moves_system_to_instructions_file(self):
+        seen = {}
+
+        def fake(argv, **kw):
+            seen["argv"] = argv
+            for a in argv:
+                if a.startswith("model_instructions_file="):
+                    p = a.split("=", 1)[1]
+                    seen["inst"] = open(p, encoding="utf-8").read()
+                    seen["mode"] = os.stat(p).st_mode & 0o777
+            with open(argv[argv.index("-o") + 1], "w", encoding="utf-8") as f:
+                f.write("やほ")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            code = EC.main(io.StringIO(json.dumps({"request_id": "r-n1", "system": "芯の文", "user": "問い",
+                                                    "model": "gpt-6.2-sol", "effort": "high", "minimal": True})), fake)
+        res = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        argv = seen["argv"]
+        self.assertEqual(argv[-1], "問い")                                       # 芯は前に付けない
+        self.assertEqual((seen["inst"], seen["mode"]), ("芯の文", 0o600))
+        for c in EC.MINIMAL_CONFIG:
+            self.assertIn(c, argv)
+        for feat in EC.MINIMAL_DISABLE:
+            self.assertEqual(argv[argv.index(feat) - 1], "--disable")
+        self.assertTrue(res["minimal"])
+
+    def test_default_has_no_minimal_flags(self):
+        code, res, seen = run_ec({"request_id": "r-n2", "system": "芯", "user": "問い", "model": "gpt-6.2-astra"})
+        self.assertEqual(code, 0)
+        self.assertNotIn("--disable", seen["argv"])
+        self.assertFalse(any(str(a).startswith("model_instructions_file") for a in seen["argv"]))
+        self.assertTrue(seen["argv"][-1].startswith("芯"))                      # 今まで通り前に付ける
+        self.assertNotIn("minimal", res)
+
+    def test_minimal_needs_bool_and_system(self):
+        for bad in ("yes", 1, None):
+            code, res, seen = run_ec({"request_id": "r-n3", "system": "芯", "user": "問い", "minimal": bad})
+            self.assertNotEqual(code, 0)
+            self.assertEqual(seen, {})
+        code, res, seen = run_ec({"request_id": "r-n4", "user": "問い", "minimal": True})
+        self.assertNotEqual(code, 0)
+        self.assertEqual(seen, {})
+
+    def test_63_allowed(self):
+        code, res, seen = run_ec({"request_id": "r-n5", "user": "問い", "model": "gpt-6.3-astra", "effort": "high"})
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["argv"][seen["argv"].index("-m") + 1], "gpt-6.3-astra")
+
+
+class EvalMinimalAdapterTest(NoOutsideTestCase):
+    def test_policy_new_targets_and_hashes(self):
+        from ruka_core import context, isolation
+        t = context.load_policy()["targets"]
+        f, g = t["gpt-user-high-min"], t["gpt-user-astra63-high"]
+        self.assertEqual((f["eval_model"], f["eval_effort"], f["eval_minimal"], f["enabled"]), ("gpt-6.2-sol", "high", True, False))
+        self.assertEqual((g["eval_model"], g["eval_effort"], g.get("eval_minimal"), g["enabled"]), ("gpt-6.3-astra", "high", None, False))
+        self.assertNotEqual(isolation.adapter_sha256(f), isolation.adapter_sha256(t["gpt-user-high"]))
+        self.assertEqual(isolation.adapter_sha256(t["gpt-user"]),
+                         "514494de458a29065ed5282c86b5167cd9704448deb6ab495fc765d332c47bee")   # 既存の口は変わらない

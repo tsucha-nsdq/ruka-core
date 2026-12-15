@@ -229,6 +229,8 @@ class CommandAdapter:
                     req["model"] = self.target["eval_model"]
                 if self.target.get("eval_effort"):          # eval-codex が許した推論の強さ（R1-G の D・E）
                     req["effort"] = self.target["eval_effort"]
+                if self.target.get("eval_minimal") is True:  # 最小の Codex（R1-G の F）
+                    req["minimal"] = True
                 if self.target.get("json_trace"):          # 実行したコマンドの記録も返してもらう（カナリア・L1 の判定のため）
                     req["trace"] = True
                 stdin = json.dumps(req, ensure_ascii=False)
@@ -320,6 +322,8 @@ def parse_eval_codex_json(out: str, model: str = "", rid: str = "") -> Reply:
         meta["usage"] = {k: v for k, v in d["usage"].items() if isinstance(v, int)}
     if d.get("effort") in ("low", "high"):
         meta["effort"] = d["effort"]
+    if d.get("minimal") is True:
+        meta["minimal"] = True
     return Reply(d["text"].strip(), d.get("model") or model, total_tokens=tok,
                  usage_note="eval-codex の報告", meta=meta)
 

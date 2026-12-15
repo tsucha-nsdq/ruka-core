@@ -30,6 +30,8 @@ def adapter_sha256(target: dict) -> str:
         keep["eval_model"] = target["eval_model"]
     if target.get("eval_effort"):                      # 推論の強さを選ぶ口だけ（同上）
         keep["eval_effort"] = target["eval_effort"]
+    if target.get("eval_minimal"):                     # 最小の Codex の口だけ（同上）
+        keep["eval_minimal"] = True
     return hashlib.sha256(json.dumps(keep, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
