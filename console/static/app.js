@@ -576,6 +576,16 @@ document.getElementById("say-recheck").onclick = () => inquire(current ? pending
 document.getElementById("say-send").onclick = sendSay;
 
 // 入力欄にフォーカスしたら見える位置に（キーボードが出るのを待ってから）
+// キーボードを閉じたら（入力欄から外れたら）、ふつうの画面に戻す。iPhone は閉じる動きのあとで見えている範囲が戻るので、少し待って 2 回合わせる
+document.getElementById("say-text").addEventListener("blur", () => {
+  for (const ms of [100, 450]) {
+    setTimeout(() => {
+      if (document.activeElement && document.activeElement.id === "say-text") return;   // もう一度入力を始めていたら触らない
+      window.scrollTo(0, 0);
+      syncViewport();
+    }, ms);
+  }
+});
 document.getElementById("say-text").addEventListener("focus", () => {
   setTimeout(() => document.getElementById("say-text").scrollIntoView({ block: "nearest" }), 300);
 });
