@@ -576,6 +576,13 @@ document.getElementById("say-recheck").onclick = () => inquire(current ? pending
 document.getElementById("say-send").onclick = sendSay;
 
 // 入力欄にフォーカスしたら見える位置に（キーボードが出るのを待ってから）
+// 入力中に会話（や一覧）の部分をタップしたら、入力をやめてキーボードを閉じる（iPhone Safari は入力欄の外を触っても閉じない）
+for (const id of ["detail", "list", "pick-toggle"]) {
+  document.getElementById(id).addEventListener("pointerdown", () => {
+    const box = document.getElementById("say-text");
+    if (document.activeElement === box) box.blur();
+  }, { passive: true });
+}
 // キーボードを閉じたら（入力欄から外れたら）、ふつうの画面に戻す。iPhone は閉じる動きのあとで見えている範囲が戻るので、少し待って 2 回合わせる
 document.getElementById("say-text").addEventListener("blur", () => {
   for (const ms of [100, 450]) {
