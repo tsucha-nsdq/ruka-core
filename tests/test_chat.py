@@ -109,6 +109,18 @@ class ChatTest(NoOutsideTestCase):
         self.assertEqual(cm.exception.kind, "not_approved")
         self.assertEqual(self.msgs(), [])
 
+    def test_usage_numbers_kept_in_record(self):
+        chat.new_session("s1")
+        orig = chat.adapters.MockAdapter.ask
+
+        def with_usage(self_, system, user):
+            r = orig(self_, system, user)
+            r.meta["usage"] = {"input_tokens": 9, "reasoning_output_tokens": 77, "note": "x"}
+            return r
+        with mock.patch.object(chat.adapters.MockAdapter, "ask", with_usage):
+            chat.say("s1", "こんにちは")
+        self.assertEqual(self.msgs()[-1]["usage"], {"input_tokens": 9, "reasoning_output_tokens": 77})
+
     def test_context_trim_records_dropped(self):
         sys_len = len(context.build("work", "T2", "eval").body)
         chat.new_session("s1", max_context=0)            # 上限を後で決める

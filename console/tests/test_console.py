@@ -1029,3 +1029,29 @@ class R1TrialTest(SayTest):
     def test_trial_needs_r1_prefix(self):
         with self.assertRaises(chat.ChatError):
             chat.new_session("c-r1", pack="none", trial="R1")
+
+
+class R1BlindTest(SayTest):
+    """R1 のブラインドの比べ：一覧・会話・返事の結果に、送り先・モデル名を出さない（対応表は Console の外）。"""
+
+    def test_blind_hides_target_and_model(self):
+        chat.new_session("r1-b-x1", pack="none", trial="R1", blind=True)
+        chat.new_session("r1-open", pack="none", trial="R1")
+        (self.tmp / "console" / "allow.json").write_text(json.dumps({"chats": ["r1-b-x1", "r1-open"]}), encoding="utf-8")
+        r = self.post("r1-b-x1", {"text": "ただいま", "key": "key-blind-0001"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["reply"]["model"], console_app.BLIND)
+        lst = {x["id"]: x for x in self.client.get("/ruka-console/api/chats", headers=H).json()}
+        self.assertEqual(lst["r1-b-x1"]["target"], console_app.BLIND)
+        self.assertEqual(lst["r1-open"]["target"], "mock")                          # ふだんの会話は今までどおり
+        d = self.client.get("/ruka-console/api/chats/r1-b-x1", headers=H).json()
+        self.assertEqual(d["last_model"], console_app.BLIND)
+        self.assertEqual([m["model"] for m in d["messages_list"]], ["", console_app.BLIND])   # 自分の発言は空のまま
+        self.assertNotIn("mock", json.dumps(d, ensure_ascii=False).replace("mock-", ""))
+        st = self.client.get("/ruka-console/api/chats/r1-b-x1/say/key-blind-0001", headers=H).json()
+        self.assertEqual(st["reply"]["model"], console_app.BLIND)
+        self.assertEqual(chat.read_messages("r1-b-x1")[-1]["model"], "mock-ruka")   # 内部の記録には残る
+
+    def test_blind_needs_trial(self):
+        with self.assertRaises(chat.ChatError):
+            chat.new_session("r1-b-x2", pack="none", blind=True)

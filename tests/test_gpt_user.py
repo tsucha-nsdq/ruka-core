@@ -265,7 +265,7 @@ class EvalCodexEffortTest(NoOutsideTestCase):
         self.assertEqual(res["effort"], "high")
 
     def test_other_efforts_refused_without_running(self):
-        for bad in ("medium", "xhigh", "ultra", "high\nx", "", 1, None.__class__.__name__):
+        for bad in ("xhigh", "ultra", "max", "high\nx", "", 1, None.__class__.__name__):
             code, res, seen = run_ec({"request_id": "r-e2", "user": "問い", "effort": bad})
             self.assertNotEqual(code, 0)
             self.assertEqual(seen, {})
@@ -368,3 +368,22 @@ class EvalMinimalAdapterTest(NoOutsideTestCase):
         self.assertNotEqual(isolation.adapter_sha256(f), isolation.adapter_sha256(t["gpt-user-high"]))
         self.assertEqual(isolation.adapter_sha256(t["gpt-user"]),
                          "514494de458a29065ed5282c86b5167cd9704448deb6ab495fc765d332c47bee")   # 既存の口は変わらない
+
+
+class EvalCodexMediumTest(NoOutsideTestCase):
+    def test_medium_allowed(self):
+        code, res, seen = run_ec({"request_id": "r-md", "system": "芯", "user": "問い", "model": "gpt-6.3-astra",
+                                  "effort": "medium", "minimal": True})
+        self.assertEqual(code, 0)
+        self.assertIn("model_reasoning_effort=medium", seen["argv"])
+
+    def test_blind_candidates_in_policy(self):
+        from ruka_core import context
+        t = context.load_policy()["targets"]
+        for k, m in (("gpt-user-sol-med-min", "gpt-6.2-sol"), ("gpt-user-astra-med-min", "gpt-6.2-astra"),
+                     ("gpt-user-astra63-med-min", "gpt-6.3-astra")):
+            self.assertEqual((t[k]["eval_model"], t[k]["eval_effort"], t[k]["eval_minimal"], t[k]["enabled"]), (m, "medium", True, False))
+        c = t["claude-opus55-med"]
+        self.assertEqual(c["argv"][-4:], ["--model", "claude-opus-5-5", "--effort", "medium"])
+        self.assertEqual(c["argv"][:-4], t["claude-cli"]["argv"])                    # 絞り方は claude-cli と同じ
+        self.assertFalse(c["enabled"])

@@ -204,9 +204,20 @@ def _read(path: Path) -> str:
         return ""
 
 
+BLIND = "伏せている"
+
+
+def _shown_model(info: dict, model) -> str:
+    """ブラインドの試験の会話では、モデル名・送り先を画面に出さない（返事かどうかの印だけ残す）。"""
+    if info.get("blind") is True and model:
+        return BLIND
+    return model or ""
+
+
 def _chat_summary(sid: str, info: dict, msgs: list) -> dict:
     talk = [m for m in msgs if not chat.is_summary(m)]
-    return {"id": sid, "role": info.get("role"), "tier": info.get("tier"), "target": info.get("target"),
+    target = BLIND if info.get("blind") is True else info.get("target")
+    return {"id": sid, "role": info.get("role"), "tier": info.get("tier"), "target": target,
             "messages": len(talk), "last_time": (msgs[-1].get("time") if msgs else info.get("created"))}
 
 
@@ -302,12 +313,12 @@ def chat_detail(sid: str):
     updated = [x.get("updated") or x.get("last_updated") for x in srcs]
     updated = [x for x in updated if isinstance(x, str) and x]
     return {**_chat_summary(sid, info, msgs),
-            "last_model": (last.get("model") if last else None),
+            "last_model": (_shown_model(info, last.get("model")) if last else None),
             "verified_oldest": (min(verified) if verified else None),
             "verified_missing": sum(1 for x in srcs if not x.get("verified")),
             "updated_newest": (max(updated) if updated else None),
             "proposals": _proposals(chat.session_dir(sid) / "proposals.jsonl"),
-            "messages_list": [{"seq": m.get("seq"), "speaker": m.get("speaker"), "model": m.get("model", ""),
+            "messages_list": [{"seq": m.get("seq"), "speaker": m.get("speaker"), "model": _shown_model(info, m.get("model")),
                                "time": m.get("time"), "text": m.get("text", ""),
                                "sources": _msg_sources(m), **_cite_info(m.get("answer_check"))}
                               for m in talk],
@@ -528,10 +539,14 @@ def _result(sid: str, last: dict) -> JSONResponse:
         if rep is None:
             return _unknown()
         pack = rep.get("pack") if isinstance(rep.get("pack"), dict) else {}
+        try:
+            info = chat.load_session(sid)
+        except (chat.ChatError, OSError, ValueError):
+            info = {"blind": True}                               # 読めないときは伏せる側に倒す
         props = [{**p, "status": "案（未決定）"} for p in rproject.extract_proposals(rep.get("text", ""))]
         return JSONResponse({"status": "完了",
                              "reply": {"seq": seq, "time": rep.get("time"), "speaker": rep.get("speaker"),
-                                       "model": rep.get("model", ""), "text": rep.get("text", ""),
+                                       "model": _shown_model(info, rep.get("model")), "text": rep.get("text", ""),
                                        "sources": pack.get("sources", []), "answer_check": rep.get("answer_check")},
                              "proposals": props})
     if st == "受付":

@@ -120,7 +120,8 @@ def _locked(session_id: str):
 def new_session(session_id: str, role: str = "work", target: str = "mock", tier: str = "T2",
                 max_context: int = DEFAULT_MAX_CONTEXT, root: Path = context.ROOT,
                 project: str | None = None, hub: Path | None = None, memory_store: Path | None = None,
-                memory_bundle: str | None = None, pack: str = PACK, trial: str | None = None) -> dict:
+                memory_bundle: str | None = None, pack: str = PACK, trial: str | None = None,
+                blind: bool = False) -> dict:
     d = session_dir(session_id)
     policy = context.load_policy(root)
     _target(policy, target)
@@ -139,6 +140,8 @@ def new_session(session_id: str, role: str = "work", target: str = "mock", tier:
             raise ChatError(f"pack は {PACKS} のどれか")
         if trial is not None and (trial not in TRIALS or not session_id.startswith(trial.lower() + "-")):
             raise ChatError(f"試験の会話は {TRIALS} のどれかで、名前は「r1-」で始める（ふだんの会話と混ぜない）")
+        if blind and trial is None:
+            raise ChatError("ブラインドは試験の会話（--trial）だけ")
         ctx = context.build(role, tier, None if pack == "none" else pack, root=root, policy=policy)
     except (context.GateError, ValueError) as e:
         raise ChatError(f"組み立てで止めた：{e}")
@@ -151,6 +154,8 @@ def new_session(session_id: str, role: str = "work", target: str = "mock", tier:
         info["hub"] = str(hub)
     if trial is not None:
         info["trial"] = trial
+    if blind:
+        info["blind"] = True                                    # Console では送り先・モデル名を伏せる（対応表は Console の外）
     if memory_store is not None:
         _check_store(Path(memory_store))
         info["memory_store"] = str(Path(memory_store).resolve())
@@ -369,6 +374,9 @@ def _ask_and_record(session_id, info, text, name, tgt, policy, system, user, ctx
     r = {"seq": seq + 1, "time": _now(), "speaker": BOT, "model": reply.model or tgt.get("model", name),
          "route": tgt.get("route", ""), "in_tokens": reply.in_tokens, "out_tokens": reply.out_tokens,
          "chars": len(reply_text), **common, "dropped": start, "text": reply_text}
+    usage = reply.meta.get("usage") if isinstance(getattr(reply, "meta", None), dict) else None
+    if isinstance(usage, dict):                                 # 使用量（数だけ。推論のトークンなど。取れる口だけ）
+        r["usage"] = {k: v for k, v in usage.items() if isinstance(v, int)}
     props = []
     if pack:
         r["pack"] = {k: pack[k] for k in ("sources", "withheld", "dropped", "stale", "built_at")}

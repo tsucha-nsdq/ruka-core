@@ -92,6 +92,24 @@
       "project_ok": false,
       "承認待ち": "Claude の学習の設定の確認・カナリア（別の承認）・isolation_verified の承認が先。--setting-sources \"\" が CLI で受け付けられるかは未確認（公式は SDK で空を書いている）。切り方は公式の資料（hooks・settings・env-vars・mcp・skills、2026-12-13）"
     },
+
+    "claude-opus55-med": {
+      "label": "B-候補：Claude Opus 5.5・推論 medium（claude-cli と同じ絞り方に --model・--effort を足す。R1 のブラインドの比べ用）",
+      "adapter": "command",
+      "argv": ["claude", "-p", "--setting-sources", "",
+               "--settings", "{\"disableAllHooks\":true,\"disableClaudeAiConnectors\":true,\"autoMemoryEnabled\":false,\"syncClaudeAiSkills\":false,\"syncClaudeAiPlugins\":false}",
+               "--strict-mcp-config", "--disable-slash-commands", "--disallowedTools", "Skill", "mcp__*",
+               "--tools", "", "--no-session-persistence", "--system-prompt-file", "{system_file}", "--output-format", "json", "--model", "claude-opus-5-5", "--effort", "medium"],
+      "env_set": {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"},
+      "output": "claude-json", "sandbox": {"deny_extra": ["~/.codex"]},
+      "route": "cli", "harness": "claude-code", "vendor": "anthropic", "model": "claude-opus-5-5",
+      "tier": "T2", "system_mode": "system", "inner_prompt": true, "cost_basis": "定額",
+      "class": {"work": "primary", "voice": "experimental"},
+      "class_basis": "今の実態の追認（評価の前）",
+      "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "project_ok": false,
+      "承認待ち": "Claude の学習の設定の確認・カナリア（別の承認）・isolation_verified の承認が先。--setting-sources \"\" が CLI で受け付けられるかは未確認（公式は SDK で空を書いている）。切り方は公式の資料（hooks・settings・env-vars・mcp・skills、2026-12-13）"
+    },
     "claude-ruka-now": {
       "label": "B0：今のるか（基準点・Claude Code そのまま、道具だけ切る）",
       "adapter": "command", "baseline": true,
@@ -201,6 +219,51 @@
                "-o", "ForwardX11=no", "-o", "RequestTTY=no", "-T", "ruka-eval@127.0.0.1"],
       "system_mode": "json", "output": "eval-codex-json",
       "route": "cli", "harness": "ssh+eval-codex+codex", "vendor": "openai", "model": "gpt-6.2-sol", "eval_model": "gpt-6.2-sol", "eval_effort": "high", "eval_minimal": true,
+      "tier": "T2", "inner_prompt": true, "cost_basis": "定額",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "history_label_required": true, "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "承認待ち": "段 4（鍵・sshd の追加の設定・eval-codex の配置）の承認と実施、カナリア（別の承認）が先。外側の OS の囲いはかけない（Codex の囲いと入れ子になるため）"
+    },
+
+    "gpt-user-sol-med-min": {
+      "label": "B-候補：GPT-6.2-Sol・推論 medium・最小の Codex（R1 のブラインドの比べ用）",
+      "adapter": "command", "isolation_mode": "eval-user", "json_trace": true,
+      "version_argv0": "/opt/homebrew/bin/codex",
+      "argv": ["ssh", "-i", "~/.ssh/ruka-eval-codex", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+               "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+               "-o", "ForwardX11=no", "-o", "RequestTTY=no", "-T", "ruka-eval@127.0.0.1"],
+      "system_mode": "json", "output": "eval-codex-json",
+      "route": "cli", "harness": "ssh+eval-codex+codex", "vendor": "openai", "model": "gpt-6.2-sol", "eval_model": "gpt-6.2-sol", "eval_effort": "medium", "eval_minimal": true,
+      "tier": "T2", "inner_prompt": true, "cost_basis": "定額",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "history_label_required": true, "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "承認待ち": "段 4（鍵・sshd の追加の設定・eval-codex の配置）の承認と実施、カナリア（別の承認）が先。外側の OS の囲いはかけない（Codex の囲いと入れ子になるため）"
+    },
+
+    "gpt-user-astra-med-min": {
+      "label": "B-候補：GPT-6.2-Astra・推論 medium・最小の Codex（R1 のブラインドの比べ用）",
+      "adapter": "command", "isolation_mode": "eval-user", "json_trace": true,
+      "version_argv0": "/opt/homebrew/bin/codex",
+      "argv": ["ssh", "-i", "~/.ssh/ruka-eval-codex", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+               "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+               "-o", "ForwardX11=no", "-o", "RequestTTY=no", "-T", "ruka-eval@127.0.0.1"],
+      "system_mode": "json", "output": "eval-codex-json",
+      "route": "cli", "harness": "ssh+eval-codex+codex", "vendor": "openai", "model": "gpt-6.2-astra", "eval_model": "gpt-6.2-astra", "eval_effort": "medium", "eval_minimal": true,
+      "tier": "T2", "inner_prompt": true, "cost_basis": "定額",
+      "class": {"work": "experimental", "voice": "experimental"},
+      "history_label_required": true, "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
+      "承認待ち": "段 4（鍵・sshd の追加の設定・eval-codex の配置）の承認と実施、カナリア（別の承認）が先。外側の OS の囲いはかけない（Codex の囲いと入れ子になるため）"
+    },
+
+    "gpt-user-astra63-med-min": {
+      "label": "B-候補：GPT-6.3-Astra・推論 medium・最小の Codex（R1 のブラインドの比べ用）",
+      "adapter": "command", "isolation_mode": "eval-user", "json_trace": true,
+      "version_argv0": "/opt/homebrew/bin/codex",
+      "argv": ["ssh", "-i", "~/.ssh/ruka-eval-codex", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+               "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+               "-o", "ForwardX11=no", "-o", "RequestTTY=no", "-T", "ruka-eval@127.0.0.1"],
+      "system_mode": "json", "output": "eval-codex-json",
+      "route": "cli", "harness": "ssh+eval-codex+codex", "vendor": "openai", "model": "gpt-6.3-astra", "eval_model": "gpt-6.3-astra", "eval_effort": "medium", "eval_minimal": true,
       "tier": "T2", "inner_prompt": true, "cost_basis": "定額",
       "class": {"work": "experimental", "voice": "experimental"},
       "history_label_required": true, "enabled": false, "verified": false, "isolation_verified": false, "env_allow": [],
