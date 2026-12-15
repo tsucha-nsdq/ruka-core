@@ -320,7 +320,7 @@ def parse_eval_codex_json(out: str, model: str = "", rid: str = "") -> Reply:
         meta["trace"] = d["trace"]
     if isinstance(d.get("usage"), dict):                   # 使用量（数だけ。推論のトークンを含む）
         meta["usage"] = {k: v for k, v in d["usage"].items() if isinstance(v, int)}
-    if d.get("effort") in ("low", "high"):
+    if d.get("effort") in ("low", "medium", "high"):
         meta["effort"] = d["effort"]
     if d.get("minimal") is True:
         meta["minimal"] = True

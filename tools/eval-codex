@@ -34,7 +34,7 @@ MINIMAL_CONFIG = ("include_permissions_instructions=false", "include_apps_instru
                   "include_environment_context=false", "include_collaboration_mode_instructions=false",
                   "skills.include_instructions=false")
 MINIMAL_DISABLE = ("multi_agent", "deferred_tool_world_state")
-EFFORTS = ("low", "high")                          # 選んでよい推論の強さ（2026-12-15 R1-G の D・E）。指定が無いときは何も付けない＝モデルの既定（どちらも low）
+EFFORTS = ("low", "medium", "high")                          # 選んでよい推論の強さ（2026-12-15 R1-G の D・E）。指定が無いときは何も付けない＝モデルの既定（どちらも low）
 MAX_INPUT = 64 * 1024
 TIMEOUT = 600
 RID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
