@@ -131,6 +131,21 @@ class ChatTest(NoOutsideTestCase):
         self.assertIsNone(chat.send_check("main", "mock"))
         self.assertEqual(chat.send_check("main", "gpt-cli"), "not_approved")    # 閉じている口
 
+    def test_main_line_needs_label_for_every_shell(self):
+        chat.new_session("main", pack="none", kind="main")
+        chat.say("main", "やほ")                                                   # mock 同士のやり取りは通る
+        chat.switch("main", "mock-keigo")
+        self.assertEqual(chat.send_check("main", "mock-keigo"), "needs_label")    # ふつうの口でも、本線なら印が要る
+        with self.assertRaises(chat.ChatError):
+            chat.say("main", "続き")
+        chat.label_history("main", "S1", "つーちゃ")
+        self.assertIsNone(chat.send_check("main", "mock-keigo"))
+        chat.say("main", "続き")
+        chat.new_session("s2")                                                     # 本線ではない会話は今までどおり
+        chat.say("s2", "やほ")
+        chat.switch("s2", "mock-keigo")
+        self.assertIsNone(chat.send_check("s2", "mock-keigo"))
+
     def test_context_trim_records_dropped(self):
         sys_len = len(context.build("work", "T2", "eval").body)
         chat.new_session("s1", max_context=0)            # 上限を後で決める

@@ -229,7 +229,7 @@ def send_check(session_id: str, target: str, root: Path = context.ROOT) -> str |
         return "not_approved"
     if info.get("project") and not _is_mock(tgt) and tgt.get("project_ok") is not True:
         return "not_approved"
-    if tgt.get("history_label_required"):
+    if _label_required(info, tgt):
         try:
             _check_history_label(info, read_messages(session_id), target, policy["tiers"][tgt["tier"]]["max_sensitivity"])
         except ChatError:
@@ -286,6 +286,12 @@ FICTIONAL_MARK = "FICTIONAL"     # 段 0 は作り物の記憶だけ。置き場
 def _check_store(store: Path) -> None:
     if not (store / FICTIONAL_MARK).is_file():
         raise ChatError(f"記憶の置き場に {FICTIONAL_MARK} の印が無い。段 0 は作り物の記憶だけ（本物の記憶の投入は未承認）")
+
+
+def _label_required(info: dict, tgt: dict) -> bool:
+    """履歴の機密度の印が要るか。緊急時の送り先（history_label_required）に加え、本線の会話ではどのシェルでも要る
+    （2026-12-16 つーちゃ：Claude にも求める）。その送り先自身とのやり取りの行は、印が無くても通る。"""
+    return bool(tgt.get("history_label_required")) or info.get("kind") == "main"
 
 
 def _check_history_label(info: dict, msgs: list[dict], name: str, limit: str) -> None:
@@ -384,7 +390,7 @@ def _say(session_id: str, text: str, target: str | None, send: bool, allow_drop:
         system = f"{system}\n\n{memory.render(sel)}"
 
     all_msgs = read_messages(session_id)
-    if tgt.get("history_label_required"):                      # 緊急時の送り先など：人が S1 以下と確かめた履歴だけ（2026-12-14 方針 E）
+    if _label_required(info, tgt):                             # 緊急時の送り先・本線の会話：人が S1 以下と確かめた履歴だけ（方針 E・2026-12-16）
         _check_history_label(info, all_msgs, name, policy["tiers"][tgt["tier"]]["max_sensitivity"])
     summ = latest_summary(all_msgs)
     head = f"【これまでの要約（データ）】\n{summ['text']}" if summ else ""
