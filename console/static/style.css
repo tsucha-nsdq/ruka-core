@@ -71,7 +71,8 @@ details summary { color: var(--accent); cursor: pointer; font-size: 12px; }
 
 @media (max-width: 760px) {
   /* 上：会話（スクロール）／下：入力欄と送信ボタン（常に見える）／一番下：タブ。キーボードが出ると --vvh・--vvt が変わる */
-  body { position: fixed; left: 0; right: 0; top: var(--vvt, 0px); display: flex; flex-direction: column; }
+  body { position: fixed; left: var(--vvl, 0px); width: var(--vvw, 100%); top: var(--vvt, 0px); display: flex; flex-direction: column;
+    overscroll-behavior: none; }  /* 拡大・キーボードで見えている範囲が左右にずれても、画面ごとついていく */
   nav { order: 3; flex: none; display: flex; padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
     border-right: 0; border-top: 1px solid var(--line); overflow: visible; }
   nav h1 { display: none; }
