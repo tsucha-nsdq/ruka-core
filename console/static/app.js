@@ -41,9 +41,6 @@ function syncViewport() {
   if (!vv) return;
   root.setProperty("--vvh", vv.height + "px");
   root.setProperty("--vvt", vv.offsetTop + "px");
-  // 横も合わせる：拡大されると見えている幅が狭く、左右にずれる。画面を見えている範囲に合わせ、端が切れないようにする
-  root.setProperty("--vvl", vv.offsetLeft + "px");
-  root.setProperty("--vvw", vv.width + "px");
   if (document.activeElement && document.activeElement.id === "say-text") {
     document.getElementById("say-text").scrollIntoView({ block: "nearest" });
   }
