@@ -232,6 +232,22 @@ def candidates(store: Path) -> list[dict]:
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(d.glob("c-*.json"))] if d.is_dir() else []
 
 
+def discard(store: Path, cid: str, by: str, reason: str = "") -> dict:
+    """人が候補を正式にしないと決めた。消さずに candidates/discarded/ へ移す（あとで見返せる）。"""
+    if not re.fullmatch(r"c-[0-9a-f]{8}", cid or ""):
+        raise MemoryError("候補の id の形が違う")
+    src = Path(store) / "candidates" / f"{cid}.json"
+    if not src.is_file():
+        raise MemoryError(f"候補 {cid} は無い")
+    c = json.loads(src.read_text(encoding="utf-8"))
+    c["discarded"] = {"by": by, "at": _now(), "reason": reason[:200]}
+    d = Path(store) / "candidates" / "discarded"
+    _write(d / f"{cid}.json", json.dumps(c, ensure_ascii=False, indent=2) + "\n")
+    src.unlink()
+    _log(store, {"op": "discard", "cid": cid, "by": by, "reason": reason[:200]})
+    return c
+
+
 def promote(store: Path, cid: str, by: str, sensitivity: str = "S1", as_kind: str | None = None,
             confirm_rule: bool = False, critical: bool = False, mid: str | None = None,
             valid_until: str | None = None, fields: dict | None = None) -> dict:

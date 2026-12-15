@@ -72,6 +72,59 @@ function shellBar(d) {
   return bar;
 }
 
+// ---- 本線の会話：記憶。るかが出した候補を、つーちゃが覚える（S0・S1）・捨てる。正式な記憶は訂正・取り消しができる ----
+const memOpen = {};
+const KIND_JA = { fact: "事実", episode: "経験", rule: "約束" };
+function memoryPanel(sid) {
+  const box = el("details", "mem");
+  box.open = !!memOpen[sid];
+  box.addEventListener("toggle", () => { memOpen[sid] = box.open; });
+  const sum = el("summary", "", "記憶（読み込み中）");
+  box.appendChild(sum);
+  const body = el("div");
+  box.appendChild(body);
+  const api = "/ruka-console/api/chats/" + encodeURIComponent(sid) + "/memory";
+  const act = async (path, payload, okMsg) => {
+    const res = await postJSON(api + path, payload);
+    sayStatus(res.r.ok ? okMsg : (res.j.message || "できなかった（" + res.r.status + "）"));
+    renderDetail(false);
+  };
+  get(api).then(m => {
+    if (current !== sid) return;
+    sum.textContent = "記憶（候補 " + m.candidates.length + "・覚えている " + m.memories.length + "）";
+    if (m.candidates.length) body.appendChild(el("h3", "", "候補（まだ覚えていない。どのシェルにも渡らない）"));
+    m.candidates.forEach(c => {
+      const it = el("div", "mem-item cand");
+      it.appendChild(el("div", "who", (KIND_JA[c.kind] || c.kind) + "・" + (c.by || "") + (c.source ? "・" + c.source : "")));
+      it.appendChild(el("pre", "", c.statement));
+      if (c.requested) it.appendChild(el("div", "meta", "るかの案（約束にするなら）：" + (c.requested.action || c.requested.statement || "")));
+      const row = el("div", "mem-btns");
+      const b1 = el("button", "", "覚える（S1）"), b0 = el("button", "", "覚える（S0）"), bx = el("button", "", "捨てる");
+      [b1, b0, bx].forEach(b => { b.type = "button"; row.appendChild(b); });
+      b1.onclick = () => confirm("この候補を覚える？（S1＝ふつうの話。どのシェルにも渡る）") && act("/promote", { cid: c.cid, sensitivity: "S1" }, "覚えた");
+      b0.onclick = () => confirm("この候補を覚える？（S0＝公開してもいい話）") && act("/promote", { cid: c.cid, sensitivity: "S0" }, "覚えた");
+      bx.onclick = () => confirm("この候補を捨てる？（消さずに取っておく）") && act("/discard", { cid: c.cid }, "捨てた");
+      it.appendChild(row);
+      body.appendChild(it);
+    });
+    if (m.memories.length) body.appendChild(el("h3", "", "覚えていること（どのシェルにも同じように渡る）"));
+    m.memories.forEach(r => {
+      const it = el("div", "mem-item");
+      it.appendChild(el("div", "who", (KIND_JA[r.kind] || r.kind) + "・" + r.sensitivity + "・版" + r.rev + "・" + (r.confirmed_at || "")));
+      it.appendChild(el("pre", "", r.statement));
+      const row = el("div", "mem-btns");
+      const bc = el("button", "", "訂正"), br = el("button", "", "取り消す");
+      [bc, br].forEach(b => { b.type = "button"; row.appendChild(b); });
+      bc.onclick = () => { const t = prompt("正しい内容に書き直す（前の版は残る）", r.statement); if (t && t.trim() && t !== r.statement) act("/correct", { id: r.id, statement: t }, "訂正した"); };
+      br.onclick = () => confirm("この記憶を取り消す？（もう渡さない。記録は残る）") && act("/retract", { id: r.id }, "取り消した");
+      it.appendChild(row);
+      body.appendChild(it);
+    });
+    if (!m.candidates.length && !m.memories.length) body.appendChild(el("p", "empty", "まだ何も無い。るかが返事の最後に「記憶の候補」を出すと、ここに並ぶ"));
+  }).catch(() => { sum.textContent = "記憶（読み込めなかった）"; });
+  return box;
+}
+
 function switchMark(s) {
   return el("div", "switch-mark", "── ここから " + s.to_shell + " ──");
 }
@@ -387,6 +440,7 @@ async function renderDetail(toEnd) {
       });
       if (d.summary) detail.appendChild(block("承認済みの要約（#" + d.summary.covers_from + "〜#" + d.summary.covers_until + "・" + d.summary.approved_by + "）", d.summary.text));
       if (currentIsMain) detail.appendChild(shellBar(d));
+      if (currentIsMain && d.has_memory) detail.appendChild(memoryPanel(d.id));
       const sw = (d.switches || []).slice();
       d.messages_list.forEach(m => {
         while (sw.length && m.seq > sw[0].after_seq) detail.appendChild(switchMark(sw.shift()));

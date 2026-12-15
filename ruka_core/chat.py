@@ -175,7 +175,7 @@ def new_session(session_id: str, role: str = "work", target: str = "mock", tier:
     if blind:
         info["blind"] = True                                    # Console では送り先・モデル名を伏せる（対応表は Console の外）
     if memory_store is not None:
-        _check_store(Path(memory_store))
+        _check_store(Path(memory_store), info)
         info["memory_store"] = str(Path(memory_store).resolve())
         if memory_bundle:
             info["memory_bundle"] = memory_bundle                  # 派生の記憶の共有の組（人が承認したもの。1 つだけ）
@@ -284,11 +284,29 @@ def say(session_id: str, text: str, target: str | None = None, send: bool = Fals
 
 
 FICTIONAL_MARK = "FICTIONAL"     # 段 0 は作り物の記憶だけ。置き場にこの印のファイルが無ければ使わない
+REAL_MARK = "REAL"               # 本物の記憶の置き場（v0.1、2026-12-16 つーちゃの承認）。本線の会話だけで使う
 
 
-def _check_store(store: Path) -> None:
-    if not (store / FICTIONAL_MARK).is_file():
-        raise ChatError(f"記憶の置き場に {FICTIONAL_MARK} の印が無い。段 0 は作り物の記憶だけ（本物の記憶の投入は未承認）")
+def real_store(store: Path) -> dict | None:
+    """本物の記憶の置き場の印（JSON）。無い・形が違うなら None。"""
+    p = Path(store) / REAL_MARK
+    if not p.is_file():
+        return None
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict) or d.get("scope") != "main" or d.get("max_sensitivity") not in ("S0", "S1"):
+        return None
+    return d
+
+
+def _check_store(store: Path, info: dict | None = None) -> None:
+    if (store / FICTIONAL_MARK).is_file():
+        return
+    if real_store(store) is not None and (info or {}).get("kind") == "main":
+        return
+    raise ChatError(f"記憶の置き場に {FICTIONAL_MARK} の印が無い（本物の記憶は、印のある置き場を本線の会話でだけ使う）")
 
 
 def _label_required(info: dict, tgt: dict) -> bool:
@@ -354,8 +372,8 @@ def _say(session_id: str, text: str, target: str | None, send: bool, allow_drop:
     proj = info.get("project")
     store = Path(info["memory_store"]) if info.get("memory_store") else None
     if store is not None:
-        _check_store(store)
-        if not _is_mock(tgt):
+        _check_store(store, info)
+        if not _is_mock(tgt) and real_store(store) is None:     # 本物の記憶は、承認した機密度（S0・S1）の記憶だけを格の関所で選んで渡す
             _check_fictional_memory(name, tgt, store)
     if proj and not _is_mock(tgt) and tgt.get("project_ok") is not True:
         raise ChatError(f"送り先 {name} は、プロジェクトの資料を送る承認（project_ok）が無い。送らない", "not_approved")

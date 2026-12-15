@@ -22,7 +22,7 @@ from fastapi import FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
-from ruka_core import chat, context, council, project as rproject, share
+from ruka_core import chat, context, council, memory as rmemory, project as rproject, share
 from console import devices
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -329,6 +329,8 @@ def chat_detail(sid: str):
                          "approved_at": summ.get("approved_at")} if summ else None),
             "drafts": f"下書き {n_drafts} 件",
             "kind": info.get("kind"),
+            "has_memory": bool(info.get("kind") == "main" and info.get("memory_store")
+                               and chat.real_store(Path(info["memory_store"])) is not None),
             "trial": info.get("trial"),
             "switches": _switch_rows(sid) if info.get("kind") == "main" else [],
             "shell": _shell_name((context.load_policy()["targets"].get(info.get("target")) or {}), info.get("target") or "")
@@ -735,6 +737,125 @@ async def main_summary_approve(sid: str, request: Request):
     except chat.ChatError:
         return JSONResponse({"error": "stopped", "message": "承認できなかった（下書きが古い・もう使った など）"}, status_code=422)
     return {"ok": True, "covers_until": row.get("covers_until")}
+
+
+# ---- 本線の会話：記憶（候補を見る・承認する・捨てる・訂正する・取り消す）。正式にするのは人だけ ----
+
+MEM_ID_RE = re.compile(r"^m-[a-z0-9-]{1,40}$")
+CAND_ID_RE = re.compile(r"^c-[0-9a-f]{8}$")
+
+
+def _main_store(sid: str) -> Path:
+    info = _main_session(sid)
+    st = info.get("memory_store")
+    if not st or chat.real_store(Path(st)) is None:
+        raise HTTPException(404)
+    return Path(st)
+
+
+def _cand_view(c: dict) -> dict:
+    keep = ("cid", "time", "by", "kind", "statement", "scene", "action", "why", "check", "when", "notes", "requested")
+    out = {k: c.get(k) for k in keep if c.get(k) is not None}
+    out["source"] = (c.get("source") or {}).get("ref")
+    return out
+
+
+@app.get(PREFIX + "/api/chats/{sid}/memory")
+def main_memory(sid: str):
+    store = _main_store(sid)
+    try:
+        recs = rmemory.load(store)
+        cands = rmemory.candidates(store)
+    except rmemory.MemoryError:
+        raise HTTPException(500, "記憶の置き場が読めない")
+    active = [{"id": r["id"], "rev": r["rev"], "kind": r["kind"], "statement": r["statement"],
+               "sensitivity": r["sensitivity"], "when": r.get("when"), "scene": r.get("scene"), "action": r.get("action"),
+               "why": r.get("why"), "confirmed_at": r.get("confirmed_at")} for r in recs if r.get("status") == "active"]
+    return {"candidates": [_cand_view(c) for c in cands], "memories": active}
+
+
+async def _mem_body(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON ではない")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "形が違う")
+    return body
+
+
+@app.post(PREFIX + "/api/chats/{sid}/memory/promote")
+async def main_memory_promote(sid: str, request: Request):
+    bad = _write_guard(request)
+    if bad:
+        return bad
+    store = _main_store(sid)
+    body = await _mem_body(request)
+    cid, sens = body.get("cid"), body.get("sensitivity")
+    if not isinstance(cid, str) or not CAND_ID_RE.fullmatch(cid) or sens not in MAIN_LABELS:
+        raise HTTPException(400, "候補の id か機密度（S0・S1）が違う")
+    try:
+        c = next((x for x in rmemory.candidates(store) if x.get("cid") == cid), None)
+        if c is None:
+            raise HTTPException(404)
+        rule = c.get("kind") == "rule" or bool(c.get("requested"))
+        as_kind = "rule" if body.get("as_rule") is True and rule else None
+        rec = await run_in_threadpool(rmemory.promote, store, cid, "つーちゃ（Console）", sens, as_kind, as_kind == "rule")
+    except rmemory.MemoryError:
+        return JSONResponse({"error": "stopped", "message": "正式にできなかった（形が足りない など）"}, status_code=422)
+    return {"ok": True, "id": rec["id"]}
+
+
+@app.post(PREFIX + "/api/chats/{sid}/memory/discard")
+async def main_memory_discard(sid: str, request: Request):
+    bad = _write_guard(request)
+    if bad:
+        return bad
+    store = _main_store(sid)
+    body = await _mem_body(request)
+    cid = body.get("cid")
+    if not isinstance(cid, str) or not CAND_ID_RE.fullmatch(cid):
+        raise HTTPException(400, "候補の id が違う")
+    try:
+        await run_in_threadpool(rmemory.discard, store, cid, "つーちゃ（Console）", str(body.get("reason") or "")[:200])
+    except rmemory.MemoryError:
+        raise HTTPException(404)
+    return {"ok": True}
+
+
+@app.post(PREFIX + "/api/chats/{sid}/memory/correct")
+async def main_memory_correct(sid: str, request: Request):
+    bad = _write_guard(request)
+    if bad:
+        return bad
+    store = _main_store(sid)
+    body = await _mem_body(request)
+    mid, text = body.get("id"), body.get("statement")
+    if not isinstance(mid, str) or not MEM_ID_RE.fullmatch(mid) or not isinstance(text, str) or not text.strip() or len(text) > 1000:
+        raise HTTPException(400, "記憶の id か内容が違う")
+    try:
+        rec = await run_in_threadpool(rmemory.correct, store, mid, {"statement": text.strip()}, "つーちゃ（Console）",
+                                      "Console で訂正", {"type": "console", "ref": f"{sid}#訂正"})
+    except rmemory.MemoryError:
+        return JSONResponse({"error": "stopped", "message": "訂正できなかった"}, status_code=422)
+    return {"ok": True, "rev": rec["rev"]}
+
+
+@app.post(PREFIX + "/api/chats/{sid}/memory/retract")
+async def main_memory_retract(sid: str, request: Request):
+    bad = _write_guard(request)
+    if bad:
+        return bad
+    store = _main_store(sid)
+    body = await _mem_body(request)
+    mid = body.get("id")
+    if not isinstance(mid, str) or not MEM_ID_RE.fullmatch(mid):
+        raise HTTPException(400, "記憶の id が違う")
+    try:
+        await run_in_threadpool(rmemory.retract, store, mid, "つーちゃ（Console）", str(body.get("reason") or "Console で取り消し")[:200])
+    except rmemory.MemoryError:
+        return JSONResponse({"error": "stopped", "message": "取り消せなかった"}, status_code=422)
+    return {"ok": True}
 
 
 @app.post(PREFIX + "/api/chats/{sid}/say")
