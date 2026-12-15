@@ -488,6 +488,7 @@ function restoreText(p) {
 function updateCompose() {
   const on = view === "chats" && current;
   document.getElementById("compose").hidden = !on;
+  if (composeSid !== current) document.getElementById("say-label").hidden = true;   // 別の会話に移ったら、確かめの案内は消す
   showUnknown();
   if (!on) return;
   const p = pendings[current];
@@ -536,11 +537,16 @@ async function handleResult(p, r, j, fromInquiry) {
   } else if (j.status === "失敗") {
     setSent(p, "failed");
     if (live) dropPending(p);   // モデルは呼んでいない。直して押せば新しいキーで送る
+    restoreText(p);             // 送らなかった文は入力欄に戻す（消さない）
     settled = true;
-    sayStatus("送らなかった。" + (j.message || "") + "（直して押すと新しいキーで送る" + (currentIsMain ? "。上でシェルを替えて送り直してもいい" : "") + "）");
+    if (currentIsMain && j.message === NEEDS_LABEL) {
+      document.getElementById("say-label").hidden = false;
+      sayStatus("まだ送っていない。下の「確かめて送る」で送れる");
+    } else sayStatus("送らなかった。" + (j.message || "") + "（直して押すと新しいキーで送る" + (currentIsMain ? "。上でシェルを替えて送り直してもいい" : "") + "）");
   } else if (j.status === "処理中あり") {
     setSent(p, "failed");
     if (live) dropPending(p);   // このキーは受け付けられていない（モデルは呼んでいない）
+    restoreText(p);
     sayStatus((j.message || "この会話で処理中の送信がある") + "。終わってからもう一度送る");
   } else if (fromInquiry && r.status === 404) {
     setSent(p, "failed");
@@ -642,6 +648,18 @@ async function sendSay() {
 document.getElementById("say-recheck").onclick = () => inquire(current ? pendings[current] : null);
 
 document.getElementById("say-send").onclick = sendSay;
+
+// 本線の会話：ほかのシェルと話した部分の確かめが要ると止まったら、入力欄の上で確かめて、そのまま送り直す
+const NEEDS_LABEL = "ほかのシェルと話した部分の確かめが要る";
+document.getElementById("say-label-send").onclick = async () => {
+  const sid = current;
+  if (!sid || busy) return;
+  if (!confirm("ここまでの会話に、S1 を超える話（秘密・人の個人情報など）は無い？\n確かめたら、今のシェルにも送る。")) return;
+  const res = await postJSON("/ruka-console/api/chats/" + encodeURIComponent(sid) + "/label", { sensitivity: "S1" });
+  if (!res.r.ok) { sayStatus(res.j.message || "確かめの印を付けられなかった（" + res.r.status + "）"); return; }
+  document.getElementById("say-label").hidden = true;
+  await sendSay();
+};
 
 // 入力欄にフォーカスしたら見える位置に（キーボードが出るのを待ってから）
 // 入力中に会話（や一覧）の部分をタップしたら、入力をやめてキーボードを閉じる（iPhone Safari は入力欄の外を触っても閉じない）
