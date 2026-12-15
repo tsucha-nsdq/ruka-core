@@ -121,6 +121,16 @@ class ChatTest(NoOutsideTestCase):
             chat.say("s1", "こんにちは")
         self.assertEqual(self.msgs()[-1]["usage"], {"input_tokens": 9, "reasoning_output_tokens": 77})
 
+    def test_switch_logs_and_send_check(self):
+        chat.new_session("main", pack="none", kind="main")
+        chat.say("main", "やほ")
+        chat.switch("main", "mock-keigo", by="テスト")
+        chat.switch("main", "mock-keigo", by="テスト")                            # 同じなら印を増やさない
+        rows = chat.read_switches("main")
+        self.assertEqual([(r["after_seq"], r["from"], r["to"], r["by"]) for r in rows], [(2, "mock", "mock-keigo", "テスト")])
+        self.assertIsNone(chat.send_check("main", "mock"))
+        self.assertEqual(chat.send_check("main", "gpt-cli"), "not_approved")    # 閉じている口
+
     def test_context_trim_records_dropped(self):
         sys_len = len(context.build("work", "T2", "eval").body)
         chat.new_session("s1", max_context=0)            # 上限を後で決める
