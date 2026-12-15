@@ -75,6 +75,10 @@ class ConsoleTest(unittest.TestCase):
             if not set(r.methods) <= {"GET", "HEAD"}:
                 writes.append((r.path, tuple(sorted(r.methods))))
         self.assertEqual(sorted(writes), [("/ruka-console/api/chats/{sid}/label", ("POST",)),
+                                          ("/ruka-console/api/chats/{sid}/memory/correct", ("POST",)),
+                                          ("/ruka-console/api/chats/{sid}/memory/discard", ("POST",)),
+                                          ("/ruka-console/api/chats/{sid}/memory/promote", ("POST",)),
+                                          ("/ruka-console/api/chats/{sid}/memory/retract", ("POST",)),
                                           ("/ruka-console/api/chats/{sid}/say", ("POST",)),
                                           ("/ruka-console/api/chats/{sid}/summarize", ("POST",)),
                                           ("/ruka-console/api/chats/{sid}/summary/approve", ("POST",)),
@@ -1155,3 +1159,61 @@ class MainFoldTest(MainLineTest):
         r = self.client.post("/ruka-console/api/chats/main/summarize", json={}, headers=SAY_H)
         self.assertEqual(r.status_code, 422)                                       # 確かめていない行を、要約のためにも送らない
         self.assertEqual(r.json()["message"], console_app.STOP_REASONS["needs_label"])
+
+
+
+class MainMemoryTest(MainLineTest):
+    """本線の会話：本物の記憶の置き場（REAL の印）。候補 → 人が S0・S1 で覚える → どのシェルにも渡る。捨てる・訂正・取り消し。"""
+
+    def setUp(self):
+        super().setUp()
+        from ruka_core import memory as rmem
+        self.rmem = rmem
+        self.store = self.tmp / "realmem"
+        (self.store / "m").mkdir(parents=True)
+        (self.store / chat.REAL_MARK).write_text(json.dumps({"scope": "main", "max_sensitivity": "S1"}), encoding="utf-8")
+        info = chat.load_session("main")
+        info["memory_store"] = str(self.store)
+        chat._write_json(chat.session_dir("main") / "session.json", info)
+
+    def mem(self, path, body):
+        return self.client.post(f"/ruka-console/api/chats/main/memory/{path}", json=body, headers=SAY_H)
+
+    def test_real_store_only_for_main(self):
+        with self.assertRaises(chat.ChatError):
+            chat.new_session("plain2", pack="none", memory_store=self.store)     # 本線でない会話には使えない
+        chat.new_session("main-b", pack="none", kind="main", memory_store=self.store)
+
+    def test_candidate_promote_and_pass_to_every_shell(self):
+        self.reply = "やほ！\n\n記憶の候補：\n- 種類: 事実\n- 内容: るかの名前は、つーちゃと二人で決めた\n- 札: 名前"
+        self.assertEqual(self.post("main", {"text": "名前の話しよ", "key": "key-mem-0001"}).status_code, 200)
+        m = self.client.get("/ruka-console/api/chats/main/memory", headers=H).json()
+        self.assertEqual(len(m["candidates"]), 1)
+        cid = m["candidates"][0]["cid"]
+        self.assertEqual(self.mem("promote", {"cid": cid, "sensitivity": "S2"}).status_code, 400)   # S2 は付けられない
+        self.assertEqual(self.mem("promote", {"cid": cid, "sensitivity": "S1"}).status_code, 200)
+        m = self.client.get("/ruka-console/api/chats/main/memory", headers=H).json()
+        self.assertEqual((len(m["candidates"]), len(m["memories"])), (0, 1))
+        mid = m["memories"][0]["id"]
+        self.reply = "うん"
+        self.post("main", {"text": "名前って誰が決めたっけ", "key": "key-mem-0002"})
+        self.assertIn("二人で決めた", self.calls[-1][0])                         # 記憶は system に（今のシェル）
+        self.client.post("/ruka-console/api/chats/main/label", json={"sensitivity": "S1"}, headers=SAY_H)
+        self.assertEqual(self.sw("mock-keigo").status_code, 200)
+        self.assertEqual(self.post("main", {"text": "名前の由来は？", "key": "key-mem-0004"}).status_code, 200)
+        self.assertIn("二人で決めた", self.calls[-1][0])                         # 替えたシェルにも同じ記憶
+        self.assertEqual(self.mem("correct", {"id": mid, "statement": "るかの名前は、つーちゃの提案でるかが候補を出し、二人で決めた"}).status_code, 200)
+        self.assertEqual(self.mem("retract", {"id": mid}).status_code, 200)
+        self.assertEqual(self.client.get("/ruka-console/api/chats/main/memory", headers=H).json()["memories"], [])
+
+    def test_discard_keeps_file(self):
+        c = self.rmem.propose(self.store, {"kind": "事実", "statement": "テスト"}, {"type": "test", "ref": "main#1"}, by="るか（作業）")
+        self.assertEqual(self.mem("discard", {"cid": c["cid"]}).status_code, 200)
+        self.assertTrue((self.store / "candidates" / "discarded" / f"{c['cid']}.json").is_file())
+        self.assertEqual(self.mem("discard", {"cid": "c-zzzz"}).status_code, 400)
+
+    def test_s2_memory_not_sent(self):
+        c = self.rmem.propose(self.store, {"kind": "事実", "statement": "ひみつの話", "when": "ひみつ"}, {"type": "test", "ref": "main#1"}, by="るか（作業）")
+        self.rmem.promote(self.store, c["cid"], "つーちゃ", "S2")                  # コマンドで S2 にしても
+        self.post("main", {"text": "ひみつの話", "key": "key-mem-0101"})
+        self.assertNotIn("ひみつの話（", self.calls[-1][0])                       # T2 の送り先には渡らない
