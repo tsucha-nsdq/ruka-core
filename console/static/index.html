@@ -20,6 +20,8 @@
   <div id="right">
     <section id="detail"></section>
     <div id="compose" hidden>
+      <div id="say-fold" class="unknown" hidden><span id="say-fold-text">話が長くなったので、古いところを要約にたたむ（最近の 4 発言は残す）。今のシェルに下書きを作ってもらい、読んでから承認する。</span> <button id="say-fold-make" type="button">下書きを作る</button>
+        <pre id="say-fold-draft" hidden></pre> <button id="say-fold-ok" type="button" hidden>この要約でたたんで送る</button> <button id="say-fold-no" type="button" hidden>やめる</button></div>
       <div id="say-label" class="unknown" hidden><span>ほかのシェルと話した部分を、このシェルにも送ってよいか（S1＝ふつうの話の範囲か）確かめてから送る。</span> <button id="say-label-send" type="button">確かめて送る</button></div>
       <div id="say-unknown" class="unknown" hidden><span id="say-unknown-text"></span> <button id="say-recheck" type="button">記録を確かめた</button></div>
       <textarea id="say-text" rows="3" maxlength="8000" placeholder="るかに相談する（資料は Ruka Core のプロジェクトの分だけ送られる）"></textarea>

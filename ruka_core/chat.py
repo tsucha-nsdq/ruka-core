@@ -32,6 +32,7 @@ from .evalcli import NOT_SAVED, RUN_ID_RE, private_dir, write_private
 USER = "つーちゃ"
 BOT = "るか"
 DEFAULT_MAX_CONTEXT = 8000
+MAIN_MAX_CONTEXT = 20000          # 本線の会話は長く続けるので広め（古いところは要約にたたむ。2026-12-16）
 DEFAULT_PROJECT_MAX_CONTEXT = 40000      # パック（最大 24000 字）が入るぶん
 PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 CONSULT_RULES = """## 相談の決まり
@@ -155,6 +156,8 @@ def new_session(session_id: str, role: str = "work", target: str = "mock", tier:
                 raise ChatError("本線の会話には評価用の作り物の記憶パックを入れない（--pack none）")
             if not MAIN_RE.fullmatch(session_id):
                 raise ChatError("本線の会話の名前は「main」か「main-」で始める")
+            if max_context == DEFAULT_MAX_CONTEXT:
+                max_context = MAIN_MAX_CONTEXT
         ctx = context.build(role, tier, None if pack == "none" else pack, root=root, policy=policy)
     except (context.GateError, ValueError) as e:
         raise ChatError(f"組み立てで止めた：{e}")
@@ -569,7 +572,9 @@ def _summarize(session_id: str, target: str | None, send: bool, keep: int, text:
         try:
             adapters.check_send(name, tgt, send, policy)
         except adapters.NotApproved as e:
-            raise ChatError(str(e))
+            raise ChatError(str(e), "not_approved")
+        if _label_required(info, tgt):                         # 要約を作るときも、送る履歴の確かめは会話と同じ（本線・緊急時の送り先）
+            _check_history_label(info, msgs, name, policy["tiers"][tgt["tier"]]["max_sensitivity"])
         material = "\n".join(f"[#{m['seq']}] {m['speaker']}: {m['text']}" for m in targets)
         if prev:
             material = f"【前の要約】\n{prev['text']}\n\n【そのあとの記録】\n{material}"
