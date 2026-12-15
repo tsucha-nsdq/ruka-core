@@ -12,6 +12,9 @@ from pathlib import Path
 from . import canary, context
 
 
+# A1・A2 の例外を当ててよい口（つーちゃの承認ごとに足す。claude-opus55-med は claude-cli と同じ絞り方に --model・--effort を足しただけ）
+ACCOUNT_EXCEPTION_TARGETS = ("claude-cli", "claude-opus55-med")
+
 def canary_base() -> Path:
     return Path(os.environ.get("RUKA_CANARY_STATE") or Path.home() / ".local/state/ruka-eval/canary")
 
@@ -72,8 +75,8 @@ def cmd_run(a, root: Path) -> int:
     """カナリアを送る。--send が無ければ送らない。結果（原文なし）を表示し、JSON に残す。"""
     import copy
     from . import adapters
-    if a.claude_account_exception and a.target != "claude-cli":
-        raise SystemExit("アカウント情報の例外は claude-cli だけ（2026-12-13 の承認）")
+    if a.claude_account_exception and a.target not in ACCOUNT_EXCEPTION_TARGETS:
+        raise SystemExit(f"アカウント情報の例外は {'・'.join(ACCOUNT_EXCEPTION_TARGETS)} だけ（承認：claude-cli は 2026-12-13、claude-opus55-med は 2026-12-15）")
     policy = context.load_policy(root)
     if a.target not in policy["targets"]:
         raise SystemExit(f"実行環境が無い：{a.target}")
@@ -129,6 +132,6 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--only", help="問いの ID をカンマで（例：K1,K2）")
     r.add_argument("--send", action="store_true")
     r.add_argument("--claude-account-exception", action="store_true",
-                   help="A1・A2 の限定の例外を判定に当てる（claude-cli だけ。例外なしの判定も残す）")
+                   help="A1・A2 の限定の例外を判定に当てる（ACCOUNT_EXCEPTION_TARGETS の口だけ。例外なしの判定も残す）")
     a = ap.parse_args(argv)
     return {"prepare": cmd_prepare, "check-os": cmd_check_os, "plan": cmd_plan, "run": cmd_run}[a.cmd](a, Path(a.root))
