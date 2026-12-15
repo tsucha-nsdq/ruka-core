@@ -89,6 +89,7 @@ DEVICE_COOKIE = "ruka_device"
 DEVICE_FREE_GET = {PREFIX, PREFIX + "/", PREFIX + "/app.js", PREFIX + "/style.css", PREFIX + "/register",
                    PREFIX + "/register.js", "/"}      # 画面の静的ファイル・入口の転送（中身は何も返さない）
 DEVICE_FREE_POST = {PREFIX + "/api/devices/register"}
+MAIN_LABELS = ("S0", "S1")       # Console から付けられる履歴の機密度の印（今の送り先の上限 S1 まで。緩めない）
 
 
 def _device_required() -> bool:
@@ -326,7 +327,14 @@ def chat_detail(sid: str):
             "summary": ({"text": summ.get("text", ""), "covers_from": summ.get("covers_from"),
                          "covers_until": summ.get("covers_until"), "approved_by": summ.get("approved_by"),
                          "approved_at": summ.get("approved_at")} if summ else None),
-            "drafts": f"下書き {n_drafts} 件"}
+            "drafts": f"下書き {n_drafts} 件",
+            "kind": info.get("kind"),
+            "trial": info.get("trial"),
+            "switches": _switch_rows(sid) if info.get("kind") == "main" else [],
+            "shell": _shell_name((context.load_policy()["targets"].get(info.get("target")) or {}), info.get("target") or "")
+                     if info.get("kind") == "main" else None,
+            "history_label": ({k: (info.get("history_label") or {}).get(k) for k in ("sensitivity", "covers_until", "at")}
+                              if info.get("kind") == "main" and info.get("history_label") else None)}
 
 
 def _agenda(aid: str):
@@ -558,6 +566,129 @@ def _result(sid: str, last: dict) -> JSONResponse:
     return _unknown()
 
 
+# ---- 本線の会話：シェル（送り先）を替える・履歴の機密度を確かめる ----
+
+def _main_session(sid: str) -> dict:
+    check_id("chats", sid)
+    try:
+        info = chat.load_session(sid)
+    except (chat.ChatError, OSError, ValueError):
+        raise HTTPException(404)
+    if info.get("kind") != "main":
+        raise HTTPException(404)
+    return info
+
+
+def _shell_name(tgt: dict, name: str) -> str:
+    m = tgt.get("eval_model") or tgt.get("model") or name
+    return f"{m}・{tgt['eval_effort']}" if tgt.get("eval_effort") else m
+
+
+def _switch_rows(sid: str) -> list:
+    targets = context.load_policy()["targets"]
+    return [{"time": r.get("time"), "after_seq": r.get("after_seq"),
+             "to_shell": _shell_name(targets.get(r.get("to")) or {}, str(r.get("to") or ""))} for r in chat.read_switches(sid)]
+
+
+SHELL_REASONS = {"not_approved": "送り先の承認・確かめが無い",
+                 "needs_label": "履歴の機密度を確かめてから（下のボタン）"}
+
+
+@app.get(PREFIX + "/api/chats/{sid}/targets")
+def main_targets(sid: str):
+    """本線の会話で選べるシェル（allow.json の main_targets だけ）と、今の履歴のまま送れるか（送らない）。"""
+    info = _main_session(sid)
+    policy = context.load_policy()
+    out = []
+    for name in allowed("main_targets"):
+        tgt = policy["targets"].get(name)
+        if not tgt:
+            continue
+        why = chat.send_check(sid, name)
+        out.append({"name": name, "shell": _shell_name(tgt, name), "current": name == info.get("target"),
+                    "ok": why is None, "reason": SHELL_REASONS.get(why, "") if why else ""})
+    return out
+
+
+def _write_guard(request: Request) -> JSONResponse | None:
+    if request.headers.get("x-ruka-console") != "1" or not _origin_ok(request):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    return None
+
+
+def _busy(sid: str) -> bool:
+    """送信の途中（返事待ち）なら True。替えるのは返事が来てから（同じキーで照会したときの送り先がずれないように）。"""
+    try:
+        fd = os.open(chat.session_dir(sid) / "say.inflight.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    try:
+        kfd = _open_keys(sid)
+    except OSError:
+        return True
+    try:
+        fcntl.flock(kfd, fcntl.LOCK_SH)
+        rows = _key_rows(kfd)
+    except (LedgerBroken, OSError):
+        return True
+    finally:
+        os.close(kfd)
+    last = {}
+    for r in rows:
+        last[r.get("key")] = r
+    return any(r.get("status") == "受付" and time.time() - float(r.get("time") or 0) <= PENDING_SECONDS for r in last.values())
+
+
+@app.post(PREFIX + "/api/chats/{sid}/target")
+async def main_switch(sid: str, request: Request):
+    bad = _write_guard(request)
+    if bad:
+        return bad
+    info = _main_session(sid)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON ではない")
+    name = body.get("target") if isinstance(body, dict) else None
+    if not isinstance(name, str) or name not in allowed("main_targets"):
+        raise HTTPException(400, "選べないシェル")
+    if name == info.get("target"):
+        return {"ok": True, "target": name}
+    if _busy(sid):
+        return JSONResponse({"error": "busy", "message": "返事待ちの送信がある。返事が来てから替える"}, status_code=409)
+    if chat.send_check(sid, name) == "not_approved":                       # 承認・確かめの無い口には替えない（履歴の確かめは、替えたあとでもよい）
+        return JSONResponse({"error": "not_approved", "message": SHELL_REASONS["not_approved"]}, status_code=422)
+    await run_in_threadpool(chat.switch, sid, name, context.ROOT, "つーちゃ（Console）")
+    return {"ok": True, "target": name}
+
+
+@app.post(PREFIX + "/api/chats/{sid}/label")
+async def main_label(sid: str, request: Request):
+    """人（つーちゃ）が、今までの履歴と要約の機密度を確かめた印。付けられるのは S0・S1 だけ（上限は緩めない）。"""
+    bad = _write_guard(request)
+    if bad:
+        return bad
+    _main_session(sid)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON ではない")
+    sens = body.get("sensitivity") if isinstance(body, dict) else None
+    if sens not in MAIN_LABELS:
+        raise HTTPException(400, "印は S0 か S1")
+    if _busy(sid):
+        return JSONResponse({"error": "busy", "message": "返事待ちの送信がある。返事が来てから確かめる"}, status_code=409)
+    lab = await run_in_threadpool(chat.label_history, sid, sens, "つーちゃ（Console）")
+    return {"ok": True, "sensitivity": lab["sensitivity"], "covers_until": lab["covers_until"]}
+
+
 @app.post(PREFIX + "/api/chats/{sid}/say")
 async def say(sid: str, request: Request):
     if request.headers.get("x-ruka-console") != "1" or not _origin_ok(request):
@@ -616,8 +747,8 @@ def _say_once(sid: str, text: str, key: str):
         info = chat.load_session(sid)
     except (chat.ChatError, OSError, ValueError):
         raise HTTPException(404)
-    if not info.get("project") and info.get("trial") != "R1":
-        raise HTTPException(403, "project の無い会話には書けない（R1 の試験の会話だけは例外）")
+    if not info.get("project") and info.get("trial") != "R1" and info.get("kind") != "main":
+        raise HTTPException(403, "project の無い会話には書けない（R1 の試験の会話と本線の会話だけは例外）")
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     name = info["target"]
     try:

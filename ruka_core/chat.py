@@ -117,11 +117,15 @@ def _locked(session_id: str):
         os.close(fd)                                            # 閉じれば鍵も外れる
 
 
+KINDS = ("main",)
+MAIN_RE = re.compile(r"main(-[a-z0-9][a-z0-9-]{0,30})?")
+
+
 def new_session(session_id: str, role: str = "work", target: str = "mock", tier: str = "T2",
                 max_context: int = DEFAULT_MAX_CONTEXT, root: Path = context.ROOT,
                 project: str | None = None, hub: Path | None = None, memory_store: Path | None = None,
                 memory_bundle: str | None = None, pack: str = PACK, trial: str | None = None,
-                blind: bool = False) -> dict:
+                blind: bool = False, kind: str | None = None) -> dict:
     d = session_dir(session_id)
     policy = context.load_policy(root)
     _target(policy, target)
@@ -142,6 +146,15 @@ def new_session(session_id: str, role: str = "work", target: str = "mock", tier:
             raise ChatError(f"試験の会話は {TRIALS} のどれかで、名前は「r1-」で始める（ふだんの会話と混ぜない）")
         if blind and trial is None:
             raise ChatError("ブラインドは試験の会話（--trial）だけ")
+        if kind is not None:
+            if kind not in KINDS:
+                raise ChatError(f"会話の種類は {KINDS} のどれか")
+            if trial is not None or project is not None or blind:
+                raise ChatError("本線の会話は、試験・プロジェクト・ブラインドと混ぜない")
+            if pack != "none":
+                raise ChatError("本線の会話には評価用の作り物の記憶パックを入れない（--pack none）")
+            if not MAIN_RE.fullmatch(session_id):
+                raise ChatError("本線の会話の名前は「main」か「main-」で始める")
         ctx = context.build(role, tier, None if pack == "none" else pack, root=root, policy=policy)
     except (context.GateError, ValueError) as e:
         raise ChatError(f"組み立てで止めた：{e}")
@@ -154,6 +167,8 @@ def new_session(session_id: str, role: str = "work", target: str = "mock", tier:
         info["hub"] = str(hub)
     if trial is not None:
         info["trial"] = trial
+    if kind is not None:
+        info["kind"] = kind                                     # 本線の会話（一人のるか＝一本の時間。シェルを替えながら続ける）
     if blind:
         info["blind"] = True                                    # Console では送り先・モデル名を伏せる（対応表は Console の外）
     if memory_store is not None:
@@ -167,12 +182,59 @@ def new_session(session_id: str, role: str = "work", target: str = "mock", tier:
     return info
 
 
-def switch(session_id: str, target: str, root: Path = context.ROOT) -> dict:
-    info = load_session(session_id)
-    _target(context.load_policy(root), target)
-    info["target"] = target
-    _write_json(session_dir(session_id) / "session.json", info)
+def switch(session_id: str, target: str, root: Path = context.ROOT, by: str = "cli") -> dict:
+    """次の発言からの送り先（シェル）を替える。替えた印を switches.jsonl に残す（会話の記録 messages.jsonl は触らない）。"""
+    with _locked(session_id):
+        info = load_session(session_id)
+        _target(context.load_policy(root), target)
+        before = info["target"]
+        info["target"] = target
+        _write_json(session_dir(session_id) / "session.json", info)
+        if before != target:
+            msgs = read_messages(session_id)
+            row = {"time": _now(), "after_seq": msgs[-1]["seq"] if msgs else 0, "from": before, "to": target, "by": by}
+            p = session_dir(session_id) / "switches.jsonl"
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            os.chmod(p, 0o600)
     return info
+
+
+def read_switches(session_id: str) -> list[dict]:
+    p = session_dir(session_id) / "switches.jsonl"
+    if not p.exists():
+        return []
+    out = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            out.append(row)
+    return out
+
+
+def send_check(session_id: str, target: str, root: Path = context.ROOT) -> str | None:
+    """この会話の今の履歴を、送り先 target に送れるか（送らない・書かない）。だめなら理由の種類：
+    not_approved（送り先の承認・確かめ）／needs_label（人が履歴の機密度を確かめていない行がある、または印が送り先の上限を超える）。
+    送るときの関所（check_send・_check_history_label）と同じ関数で見る。"""
+    policy = context.load_policy(root)
+    try:
+        tgt = _target(policy, target)
+        adapters.check_send(target, tgt, True, policy)
+        info = load_session(session_id)
+    except (adapters.NotApproved, ChatError):
+        return "not_approved"
+    if info.get("project") and not _is_mock(tgt) and tgt.get("project_ok") is not True:
+        return "not_approved"
+    if tgt.get("history_label_required"):
+        try:
+            _check_history_label(info, read_messages(session_id), target, policy["tiers"][tgt["tier"]]["max_sensitivity"])
+        except ChatError:
+            return "needs_label"
+    return None
 
 
 def is_summary(m: dict) -> bool:

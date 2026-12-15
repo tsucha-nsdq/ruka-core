@@ -95,3 +95,13 @@ body.plain { position: static; display: block; height: auto; overflow: auto; }
 #reg input { width: 100%; max-width: 100%; font-size: 16px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: inherit; }
 #reg .row { display: flex; gap: 12px; align-items: center; margin-top: 10px; }
 #reg button { background: var(--accent); color: #15121c; border: 0; border-radius: 8px; padding: 6px 18px; font: inherit; cursor: pointer; }
+
+/* 本線の会話：シェルの切り替え・替えた印 */
+.shellbar { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin-bottom: 10px; }
+.shells { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.shells .shell { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.shells .shell.current { border-color: var(--accent); color: var(--accent); }
+.shells .shell:disabled:not(.current) { opacity: .5; cursor: default; }
+.shells .why { color: var(--dim); font-size: 11px; }
+.label-btn { background: #2b2417; color: #e0b84a; border: 1px solid #8a6d2f; border-radius: 8px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.switch-mark { text-align: center; color: var(--dim); font-size: 12px; margin: 6px 0 10px; }

@@ -74,7 +74,10 @@ class ConsoleTest(unittest.TestCase):
         for r in routes:
             if not set(r.methods) <= {"GET", "HEAD"}:
                 writes.append((r.path, tuple(sorted(r.methods))))
-        self.assertEqual(sorted(writes), [("/ruka-console/api/chats/{sid}/say", ("POST",)), ("/ruka-console/api/devices/register", ("POST",))])
+        self.assertEqual(sorted(writes), [("/ruka-console/api/chats/{sid}/label", ("POST",)),
+                                          ("/ruka-console/api/chats/{sid}/say", ("POST",)),
+                                          ("/ruka-console/api/chats/{sid}/target", ("POST",)),
+                                          ("/ruka-console/api/devices/register", ("POST",))])
         self.assertEqual(self.client.post("/ruka-console/api/chats", headers=H).status_code, 405)
         self.assertEqual(self.client.delete("/ruka-console/api/chats/c1", headers=H).status_code, 405)
         self.assertEqual(self.client.put("/ruka-console/api/chats/c1/say", headers=H).status_code, 405)
@@ -166,7 +169,8 @@ class ConsoleTest(unittest.TestCase):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         self.assertIn("crypto.randomUUID()", js)
         self.assertIn("X-Ruka-Console", js)
-        self.assertEqual(js.count('method: "POST"'), 1)
+        self.assertEqual(js.count('method: "POST"'), 2)                 # say と、本線の会話の postJSON（切り替え・履歴の確かめ）だけ
+        self.assertEqual(sorted(set(re.findall(r'"/(target|label)"', js))), ["label", "target"])
         self.assertIn("busy", js)                                  # 二度押しは無効
         self.assertNotIn("出典の無い数", js)                         # 赤字の警告にしない
         for bad in ("new Function", "setAttribute(", "href", ".src", "srcdoc", "insertAdjacent", "javascript:"):
@@ -1055,3 +1059,63 @@ class R1BlindTest(SayTest):
     def test_blind_needs_trial(self):
         with self.assertRaises(chat.ChatError):
             chat.new_session("r1-b-x2", pack="none", blind=True)
+
+
+
+class MainLineTest(SayTest):
+    """本線の会話：シェルを替えても同じ会話が続く。替える先は main_targets だけ。履歴の機密度の印が要る送り先は、印が無い行を送らない。"""
+
+    def setUp(self):
+        super().setUp()
+        from ruka_core import context as rctx
+        real = rctx.load_policy
+
+        def policy(*a, **k):                      # mock-keigo を「履歴の確かめが要る T2 の送り先」に見立てる
+            pol = real(*a, **k)
+            pol["targets"]["mock-keigo"] = {**pol["targets"]["mock-keigo"], "history_label_required": True, "tier": "T2"}
+            return pol
+        pp = mock.patch.object(rctx, "load_policy", policy)
+        pp.start()
+        self.addCleanup(pp.stop)
+        chat.new_session("main", pack="none", kind="main")
+        (self.tmp / "console" / "allow.json").write_text(json.dumps(
+            {"chats": ["pj", "plain", "main"], "main_targets": ["mock", "mock-keigo"]}), encoding="utf-8")
+
+    def sw(self, target, headers=SAY_H):
+        return self.client.post("/ruka-console/api/chats/main/target", json={"target": target}, headers=headers)
+
+    def test_main_rules(self):
+        for bad in ({"trial": "R1"}, {"pack": "eval"}):
+            with self.assertRaises(chat.ChatError):
+                chat.new_session("main-x", kind="main", **({"pack": "none"} | bad))
+        with self.assertRaises(chat.ChatError):
+            chat.new_session("talk", pack="none", kind="main")              # 名前は main か main-
+
+    def test_switch_continue_and_label_gate(self):
+        self.assertEqual(self.post("main", {"text": "ただいま", "key": "key-main-0001"}).status_code, 200)
+        ts = {t["name"]: t for t in self.client.get("/ruka-console/api/chats/main/targets", headers=H).json()}
+        self.assertTrue(ts["mock"]["current"])
+        self.assertFalse(ts["mock-keigo"]["ok"])                                 # mock の行は確かめていない
+        self.assertIn("機密度", ts["mock-keigo"]["reason"])
+        self.assertEqual(self.sw("mock-keigo").status_code, 200)                 # 替えるのはできる
+        r = self.post("main", {"text": "続きね", "key": "key-main-0002"})
+        self.assertEqual(r.status_code, 422)                                     # 送る前に止める（履歴の確かめが無い）
+        n = len(self.calls)
+        self.assertEqual(self.client.post("/ruka-console/api/chats/main/label", json={"sensitivity": "S2"}, headers=SAY_H).status_code, 400)
+        self.assertEqual(self.client.post("/ruka-console/api/chats/main/label", json={"sensitivity": "S1"}, headers=SAY_H).status_code, 200)
+        r = self.post("main", {"text": "続きね", "key": "key-main-0003"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(self.calls), n + 1)
+        self.assertIn("ただいま", self.calls[-1][1])                              # 替えても前の話が続く
+        d = self.client.get("/ruka-console/api/chats/main", headers=H).json()
+        self.assertEqual(d["kind"], "main")
+        self.assertEqual([s["after_seq"] for s in d["switches"]], [2])
+        self.assertEqual(d["history_label"]["sensitivity"], "S1")
+
+    def test_switch_guards(self):
+        self.assertEqual(self.sw("mock-unknown").status_code, 400)               # main_targets に無い
+        self.assertEqual(self.sw("mock", headers=H).status_code, 403)            # 書き込みの印・Origin 無し
+        self.assertEqual(self.client.post("/ruka-console/api/chats/pj/target", json={"target": "mock"}, headers=SAY_H).status_code, 404)  # 本線ではない
+        with mock.patch.object(console_app, "_busy", lambda sid: True):
+            self.assertEqual(self.sw("mock-keigo").status_code, 409)             # 返事待ちのあいだは替えない
+        self.assertEqual(chat.read_switches("main"), [])

@@ -1,7 +1,9 @@
 "use strict";
-// 見る画面と、会話の下の入力欄（POST は say の 1 つだけ）。表示はすべて textContent（LLM の出力・議事録をそのまま HTML にしない）。15 秒ごとに取り直す。
+// 見る画面と、会話の下の入力欄（POST は say と、本線の会話のシェルの切り替え・履歴の確かめだけ）。表示はすべて textContent（LLM の出力・議事録をそのまま HTML にしない）。15 秒ごとに取り直す。
 let view = "chats";
 let current = null;
+let currentTarget = null;   // 開いている会話の今の送り先（本線の会話でシェルを替えたら変わる）
+let currentIsMain = false;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -18,6 +20,61 @@ async function get(path) {
 }
 
 function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+async function postJSON(path, body) {
+  const r = await fetch(path, { method: "POST", cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-Ruka-Console": "1" }, body: JSON.stringify(body) });
+  let j = {};
+  try { j = await r.json(); } catch (e) { j = {}; }
+  return { r: r, j: j };
+}
+
+// ---- 本線の会話：シェルを替える・履歴の機密度を確かめる（替えても話は同じ会話の続き） ----
+function shellBar(d) {
+  const bar = el("div", "shellbar");
+  bar.appendChild(el("span", "meta", "今のシェル：" + (d.shell || d.target)));
+  const row = el("div", "shells");
+  bar.appendChild(row);
+  const lab = el("div", "meta");
+  bar.appendChild(lab);
+  if (d.history_label) lab.textContent = "履歴の機密度：" + d.history_label.sensitivity + "（#" + d.history_label.covers_until + " まで確かめた）";
+  const sid = d.id;
+  get("/ruka-console/api/chats/" + encodeURIComponent(sid) + "/targets").then(ts => {
+    if (current !== sid) return;
+    let needLabel = false;
+    ts.forEach(t => {
+      const b = el("button", "shell" + (t.current ? " current" : ""), t.shell);
+      b.type = "button";
+      if (t.reason === "履歴の機密度を確かめてから（下のボタン）") needLabel = true;
+      if (t.current) b.disabled = true;
+      else if (!t.ok && t.reason !== "履歴の機密度を確かめてから（下のボタン）") { b.disabled = true; b.title = t.reason; }
+      b.onclick = async () => {
+        if (!confirm("次の発言から「" + t.shell + "」で話す？（会話はこのまま続く）")) return;
+        const res = await postJSON("/ruka-console/api/chats/" + encodeURIComponent(sid) + "/target", { target: t.name });
+        sayStatus(res.r.ok ? "シェルを「" + t.shell + "」に替えた" : (res.j.message || "替えられなかった（" + res.r.status + "）"));
+        renderDetail(true);
+      };
+      if (!t.current && t.reason) b.appendChild(el("span", "why", "・" + t.reason));
+      row.appendChild(b);
+    });
+    if (needLabel) {
+      const b = el("button", "label-btn", "ここまでの履歴を見て、S1（ふつうの話）以下だと確かめた");
+      b.type = "button";
+      b.onclick = async () => {
+        if (!confirm("今までの会話と要約に、S1 を超える話（秘密・人の個人情報など）が無いと確かめた？")) return;
+        const res = await postJSON("/ruka-console/api/chats/" + encodeURIComponent(sid) + "/label", { sensitivity: "S1" });
+        sayStatus(res.r.ok ? "履歴に S1 の印を付けた（#" + res.j.covers_until + " まで）" : (res.j.message || "付けられなかった（" + res.r.status + "）"));
+        renderDetail(false);
+      };
+      bar.appendChild(b);
+    }
+  }).catch(() => {});
+  return bar;
+}
+
+function switchMark(s) {
+  return el("div", "switch-mark", "── ここから " + s.to_shell + " ──");
+}
 
 // 端末の合言葉が無い・失効（401）。画面のほかの部分は空にして、登録のしかたを出す
 function showUnregistered() {
@@ -309,6 +366,10 @@ async function renderDetail(toEnd) {
     clear(detail);
     detail.appendChild(el("h2", "", d.id));
     if (view === "chats") {
+      currentTarget = d.target;
+      currentIsMain = d.kind === "main";
+      document.getElementById("say-text").placeholder = currentIsMain ? "るかと話す（シェルを替えても、同じ会話の続き）"
+        : (d.trial ? "るかと話す（試験の会話）" : "るかに相談する（資料は Ruka Core のプロジェクトの分だけ送られる）");
       const strip = el("div", "strip");
       strip.appendChild(el("span", "", "今のモデル：" + (d.last_model || "（まだ返事なし）") + " → " + d.target));
       if (d.updated_newest || d.verified_oldest || d.verified_missing) {
@@ -325,7 +386,13 @@ async function renderDetail(toEnd) {
         detail.appendChild(box);
       });
       if (d.summary) detail.appendChild(block("承認済みの要約（#" + d.summary.covers_from + "〜#" + d.summary.covers_until + "・" + d.summary.approved_by + "）", d.summary.text));
-      d.messages_list.forEach(m => detail.appendChild(renderMessage(m, d.current_sha256 || {}, d.id)));
+      if (currentIsMain) detail.appendChild(shellBar(d));
+      const sw = (d.switches || []).slice();
+      d.messages_list.forEach(m => {
+        while (sw.length && m.seq > sw[0].after_seq) detail.appendChild(switchMark(sw.shift()));
+        detail.appendChild(renderMessage(m, d.current_sha256 || {}, d.id));
+      });
+      sw.forEach(s => detail.appendChild(switchMark(s)));
       syncBubble(toEnd);
     } else {
       detail.appendChild(el("p", "note", "承認は Suzune で（この画面からはできません）"));
@@ -470,7 +537,7 @@ async function handleResult(p, r, j, fromInquiry) {
     setSent(p, "failed");
     if (live) dropPending(p);   // モデルは呼んでいない。直して押せば新しいキーで送る
     settled = true;
-    sayStatus("送らなかった。" + (j.message || "") + "（直して押すと新しいキーで送る）");
+    sayStatus("送らなかった。" + (j.message || "") + "（直して押すと新しいキーで送る" + (currentIsMain ? "。上でシェルを替えて送り直してもいい" : "") + "）");
   } else if (j.status === "処理中あり") {
     setSent(p, "failed");
     if (live) dropPending(p);   // このキーは受け付けられていない（モデルは呼んでいない）
@@ -523,7 +590,8 @@ async function sendSay() {
   try {
     const cur = pendings[sid];
     let p = cur;
-    if (cur && (cur.unknown || cur.text !== text)) {
+    if (cur && (cur.unknown || cur.text !== text || (cur.target && cur.target !== currentTarget))) {
+      // シェルを替えたあとの送り直しも、ここを通る（前の送り先で届いたかを同じキーで照会し、分からなければ人に確かめる）
       // この会話に確定していない前の送信がある。同じキーで照会してから、まだ確定しなければ、人に確かめる
       sayStatus("前の送信を、同じキーで照会中…");
       const res = await lookup(cur);
@@ -538,7 +606,7 @@ async function sendSay() {
     }
     if (!p) {
       const old = pendings[sid];
-      p = { sid: sid, key: crypto.randomUUID(), text: text, unknown: false };
+      p = { sid: sid, key: crypto.randomUUID(), text: text, unknown: false, target: currentTarget };
       pendings[sid] = p;
       if (!savePendings()) {            // 保存できないなら送らない（開き直したあとに、同じキーで確かめられなくなる）
         if (old) pendings[sid] = old; else delete pendings[sid];
