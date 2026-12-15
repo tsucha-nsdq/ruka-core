@@ -1100,6 +1100,7 @@ class MainLineTest(SayTest):
         self.assertEqual(self.sw("mock-keigo").status_code, 200)                 # 替えるのはできる
         r = self.post("main", {"text": "続きね", "key": "key-main-0002"})
         self.assertEqual(r.status_code, 422)                                     # 送る前に止める（履歴の確かめが無い）
+        self.assertEqual(r.json()["message"], console_app.STOP_REASONS["needs_label"])
         n = len(self.calls)
         self.assertEqual(self.client.post("/ruka-console/api/chats/main/label", json={"sensitivity": "S2"}, headers=SAY_H).status_code, 400)
         self.assertEqual(self.client.post("/ruka-console/api/chats/main/label", json={"sensitivity": "S1"}, headers=SAY_H).status_code, 200)

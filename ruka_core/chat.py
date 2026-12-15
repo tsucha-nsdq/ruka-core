@@ -53,7 +53,7 @@ class ChatError(Exception):
 
     def __init__(self, msg: str = "", kind: str = "other"):
         super().__init__(msg)
-        self.kind = kind          # not_approved（承認が無い）／secret／context／pack_limit／other
+        self.kind = kind          # not_approved（承認が無い）／needs_label（履歴の確かめが要る）／secret／context／pack_limit／other
 
 
 class ChatAfterCallError(Exception):
@@ -299,12 +299,12 @@ def _check_history_label(info: dict, msgs: list[dict], name: str, limit: str) ->
     lab = info.get("history_label") or {}
     sens = lab.get("sensitivity")
     if sens and context.SENSITIVITIES.index(sens) > context.SENSITIVITIES.index(limit):
-        raise ChatError(f"この会話の履歴は {sens}。送り先 {name} に入れてよいのは {limit} まで。送らない", "not_approved")
+        raise ChatError(f"この会話の履歴は {sens}。送り先 {name} に入れてよいのは {limit} まで。送らない", "needs_label")
     until = lab.get("covers_until", 0) if sens else 0
     bad = [m["seq"] for m in msgs if m["seq"] > until and m.get("target") != name]
     if bad:
         raise ChatError(f"機密度を確かめていない履歴・要約がある（#{bad[0]}〜#{bad[-1]}）。送り先 {name} には送らない。"
-                        "人が確かめて `ruka-chat label` で印を付ける", "not_approved")
+                        "人が確かめて `ruka-chat label` で印を付ける", "needs_label")
 
 
 def label_history(session_id: str, sensitivity: str, by: str) -> dict:

@@ -450,6 +450,7 @@ NO_RECORD_MSG = "受付の記録が無い（まだ受け付けていない可能
 BUSY_MSG = "この会話で処理中の送信がある"
 STOP_REASONS = {                # 止めた理由は、この決まった文だけを Console に返す（ChatError の文は返さない）
     "not_approved": "送り先の承認が無い",
+    "needs_label": "ほかのシェルと話した部分の確かめが要る",
     "secret": "秘密らしい並びがある",
     "context": "文脈の上限",
     "pack_limit": "資料が上限を超える",
@@ -581,7 +582,11 @@ def _main_session(sid: str) -> dict:
 
 def _shell_name(tgt: dict, name: str) -> str:
     m = tgt.get("eval_model") or tgt.get("model") or name
-    return f"{m}・{tgt['eval_effort']}" if tgt.get("eval_effort") else m
+    effort = tgt.get("eval_effort")
+    argv = tgt.get("argv") or []
+    if not effort and "--effort" in argv and argv.index("--effort") + 1 < len(argv):
+        effort = argv[argv.index("--effort") + 1]                       # Claude の口は argv に推論の強さがある
+    return f"{m}・{effort}" if effort else m
 
 
 def _switch_rows(sid: str) -> list:

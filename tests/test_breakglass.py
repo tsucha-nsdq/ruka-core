@@ -77,7 +77,7 @@ class HistoryLabelTest(NoOutsideTestCase):
         msgs = chat.read_messages("s1")
         with self.assertRaises(chat.ChatError) as e:
             chat._check_history_label(info, msgs, "gemini-api", "S1")
-        self.assertEqual(e.exception.kind, "not_approved")
+        self.assertEqual(e.exception.kind, "needs_label")         # 止める。理由の種類を分けた（12-16）
         lab = chat.label_history("s1", "S1", "つーちゃ")
         self.assertEqual(lab["covers_until"], 2)
         chat._check_history_label(chat.load_session("s1"), chat.read_messages("s1"), "gemini-api", "S1")
