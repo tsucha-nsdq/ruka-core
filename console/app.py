@@ -283,7 +283,9 @@ def _proposals(path: Path) -> list:
         if isinstance(row, dict):
             text = row.get("text") or row.get("proposal") or row.get("body")
             if isinstance(text, str) and text:
-                out.append({"time": str(row.get("time") or ""), "text": text})
+                out.append({"time": str(row.get("time") or ""), "text": text,
+                            "seq": row.get("seq") if isinstance(row.get("seq"), int) else None,
+                            "kind": row.get("kind") if row.get("kind") in ("変更案", "作業の依頼案") else None})
     return out
 
 
@@ -329,6 +331,8 @@ def chat_detail(sid: str):
                          "approved_at": summ.get("approved_at")} if summ else None),
             "drafts": f"下書き {n_drafts} 件",
             "kind": info.get("kind"),
+            "topic": info.get("topic") if info.get("kind") == "main" else None,
+            "handed": sorted([list(x) for x in _handed(sid)]) if info.get("kind") == "main" else [],
             "has_memory": bool(info.get("kind") == "main" and info.get("memory_store")
                                and chat.real_store(Path(info["memory_store"])) is not None),
             "trial": info.get("trial"),
@@ -739,6 +743,88 @@ async def main_summary_approve(sid: str, request: Request):
     return {"ok": True, "covers_until": row.get("covers_until")}
 
 
+# ---- 本線の会話：話題（プロジェクトの資料）・依頼の箱 ----
+
+def main_projects() -> list:
+    """本線の会話で選べる話題（allow.json の main_projects。つーちゃが承認したハブの名前だけ）。"""
+    try:
+        items = json.loads((console_state() / "allow.json").read_text(encoding="utf-8")).get("main_projects", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [x for x in items if isinstance(x, str) and x and "/" not in x and not x.startswith(".") and len(x) <= 60] \
+        if isinstance(items, list) else []
+
+
+@app.get(PREFIX + "/api/chats/{sid}/topics")
+def main_topics(sid: str):
+    info = _main_session(sid)
+    return [{"name": n, "current": n == info.get("topic")} for n in main_projects()]
+
+
+@app.post(PREFIX + "/api/chats/{sid}/topic")
+async def main_topic(sid: str, request: Request):
+    bad = _write_guard(request)
+    if bad:
+        return bad
+    _main_session(sid)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON ではない")
+    name = body.get("topic") if isinstance(body, dict) else None
+    if name not in (None, "") and name not in main_projects():
+        raise HTTPException(400, "選べない話題")
+    if _busy(sid):
+        return JSONResponse({"error": "busy", "message": "返事待ちの送信がある。返事が来てから"}, status_code=409)
+    try:
+        await run_in_threadpool(chat.set_topic, sid, name or None, "つーちゃ（Console）")
+    except chat.ChatError:
+        return JSONResponse({"error": "stopped", "message": "話題を替えられなかった"}, status_code=422)
+    return {"ok": True, "topic": name or None}
+
+
+def _handed(sid: str) -> set:
+    p = chat.session_dir(sid) / "handed.jsonl"
+    out = set()
+    if p.exists():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            try:
+                r = json.loads(line)
+                out.add((r.get("seq"), r.get("index")))
+            except ValueError:
+                continue
+    return out
+
+
+@app.post(PREFIX + "/api/chats/{sid}/requests")
+async def main_request(sid: str, request: Request):
+    """本線のるかが書いた「作業の依頼案」を、つーちゃが作業のるかに渡す（依頼の箱 requests.jsonl に入れる）。"""
+    bad = _write_guard(request)
+    if bad:
+        return bad
+    _main_session(sid)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON ではない")
+    seq, idx = (body.get("seq"), body.get("index")) if isinstance(body, dict) else (None, None)
+    if not isinstance(seq, int) or not isinstance(idx, int) or idx < 0:
+        raise HTTPException(400, "形が違う")
+    props = [p for p in _proposals(chat.session_dir(sid) / "proposals.jsonl") if p.get("seq") == seq]
+    if idx >= len(props) or props[idx].get("kind") != "作業の依頼案":
+        raise HTTPException(404)
+    if (seq, idx) in _handed(sid):
+        return {"ok": True, "already": True}
+    row = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "sid": sid, "seq": seq, "index": idx,
+           "text": props[idx].get("text", ""), "by": "つーちゃ（Console）", "status": "渡した"}
+    for path in (console_state() / "requests.jsonl", chat.session_dir(sid) / "handed.jsonl"):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        os.chmod(path, 0o600)
+    return {"ok": True}
+
+
 # ---- 本線の会話：記憶（候補を見る・承認する・捨てる・訂正する・取り消す）。正式にするのは人だけ ----
 
 MEM_ID_RE = re.compile(r"^m-[a-z0-9-]{1,40}$")
@@ -916,6 +1002,8 @@ def _say_once(sid: str, text: str, key: str):
         info = chat.load_session(sid)
     except (chat.ChatError, OSError, ValueError):
         raise HTTPException(404)
+    if info.get("kind") == "main" and info.get("topic") and info["topic"] not in main_projects():
+        raise HTTPException(403, "この話題は今は選べない（承認の一覧から外れた）")
     if not info.get("project") and info.get("trial") != "R1" and info.get("kind") != "main":
         raise HTTPException(403, "project の無い会話には書けない（R1 の試験の会話と本線の会話だけは例外）")
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()

@@ -79,10 +79,12 @@ class ConsoleTest(unittest.TestCase):
                                           ("/ruka-console/api/chats/{sid}/memory/discard", ("POST",)),
                                           ("/ruka-console/api/chats/{sid}/memory/promote", ("POST",)),
                                           ("/ruka-console/api/chats/{sid}/memory/retract", ("POST",)),
+                                          ("/ruka-console/api/chats/{sid}/requests", ("POST",)),
                                           ("/ruka-console/api/chats/{sid}/say", ("POST",)),
                                           ("/ruka-console/api/chats/{sid}/summarize", ("POST",)),
                                           ("/ruka-console/api/chats/{sid}/summary/approve", ("POST",)),
                                           ("/ruka-console/api/chats/{sid}/target", ("POST",)),
+                                          ("/ruka-console/api/chats/{sid}/topic", ("POST",)),
                                           ("/ruka-console/api/devices/register", ("POST",))])
         self.assertEqual(self.client.post("/ruka-console/api/chats", headers=H).status_code, 405)
         self.assertEqual(self.client.delete("/ruka-console/api/chats/c1", headers=H).status_code, 405)
@@ -262,7 +264,7 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual([m["citations"] for m in d["messages_list"]], [0, 0, 3])
         self.assertEqual(d["messages_list"][2]["unknown_sources"], ["S9"])
         self.assertNotIn("uncited", d["messages_list"][2])
-        self.assertEqual(d["proposals"], [{"time": "t3", "text": "<i>変更案</i>"}])
+        self.assertEqual(d["proposals"], [{"time": "t3", "text": "<i>変更案</i>", "seq": None, "kind": None}])
 
     def test_chat_without_pack(self):
         d = self.get("/ruka-console/api/chats/c1").json()
@@ -1137,7 +1139,9 @@ class MainFoldTest(MainLineTest):
         for i in range(4):
             self.assertEqual(self.post("main", {"text": f"話その{i}" + "あ" * 30, "key": f"key-fold-{i:04d}"}).status_code, 200)
         info = chat.load_session("main")
-        info["max_context_chars"] = len(chat.render_history(chat.read_messages("main"))) + 1500   # 上限を当てる（芯＋役が 1,500 字台）
+        from ruka_core import context as rctx
+        sys_len = len(rctx.build("work", "T2", None).body) + len(chat.MAIN_WORK_RULE) + 2
+        info["max_context_chars"] = len(chat.render_history(chat.read_messages("main"))) + sys_len + 10   # 上限を当てる
         chat._write_json(chat.session_dir("main") / "session.json", info)
         r = self.post("main", {"text": "まだ続く" + "い" * 30, "key": "key-fold-9999"})
         self.assertEqual(r.status_code, 422)
@@ -1217,3 +1221,66 @@ class MainMemoryTest(MainLineTest):
         self.rmem.promote(self.store, c["cid"], "つーちゃ", "S2")                  # コマンドで S2 にしても
         self.post("main", {"text": "ひみつの話", "key": "key-mem-0101"})
         self.assertNotIn("ひみつの話（", self.calls[-1][0])                       # T2 の送り先には渡らない
+
+
+
+class MainTopicRequestTest(MainLineTest):
+    """本線の会話：話題（承認したプロジェクトのハブ）の資料を付ける・作業の依頼案を依頼の箱へ渡す。"""
+
+    def setUp(self):
+        super().setUp()
+        base = self.tmp / "hubs"
+        hub = base / "テスト PJ"
+        (hub / "docs/00_overview").mkdir(parents=True)
+        (hub / "docs/00_overview/現在地と計画.md").write_text(
+            "---\nlast_updated: 2026-12-16\nverified: 2026-12-16\n---\n# 現在地\n次はログイン画面。\n", encoding="utf-8")
+        (base / "ひみつPJ").mkdir()
+        p = mock.patch.dict(os.environ, {"RUKA_MAIN_HUBS": str(base)})
+        p.start()
+        self.addCleanup(p.stop)
+        a = json.loads((self.tmp / "console" / "allow.json").read_text(encoding="utf-8"))
+        a["main_projects"] = ["テスト PJ"]
+        (self.tmp / "console" / "allow.json").write_text(json.dumps(a), encoding="utf-8")
+
+    def topic(self, name):
+        return self.client.post("/ruka-console/api/chats/main/topic", json={"topic": name}, headers=SAY_H)
+
+    def test_topic_attaches_pack_only_when_approved(self):
+        self.assertEqual(self.topic("ひみつPJ").status_code, 400)                    # 承認の一覧に無い
+        self.assertEqual(self.topic("../x").status_code, 400)
+        self.assertEqual(self.topic("テスト PJ").status_code, 200)
+        ts = self.client.get("/ruka-console/api/chats/main/topics", headers=H).json()
+        self.assertEqual(ts, [{"name": "テスト PJ", "current": True}])
+        self.assertEqual(self.post("main", {"text": "今どこ？", "key": "key-tp-0001"}).status_code, 200)
+        self.assertIn("次はログイン画面", self.calls[-1][0])                         # mock は project_ok の関所を通る
+        self.assertIn("作業の頼み方", self.calls[-1][0])
+        self.assertEqual(self.topic("").status_code, 200)
+        self.post("main", {"text": "雑談", "key": "key-tp-0002"})
+        self.assertNotIn("次はログイン画面", self.calls[-1][0])                      # 外したら付かない
+
+    def test_topic_needs_project_ok_for_real_shells(self):
+        chat.set_topic("main", "テスト PJ", by="テスト")
+        self.assertEqual(chat.send_check("main", "mock"), None)
+        from ruka_core import context as rctx
+        pol = rctx.load_policy()
+        t = dict(pol["targets"]["claude-cli"], enabled=True, verified=True, isolation_verified=True)
+        with mock.patch.object(chat.adapters, "check_send", lambda *a, **k: None), \
+             mock.patch.object(chat, "_target", lambda pol_, name: t):
+            self.assertEqual(chat.send_check("main", "claude-cli"), "not_approved")   # project_ok が無い口には付けない
+
+    def test_request_box(self):
+        self.reply = "やっとくね。\n\n作業の依頼案：Console の文字を大きくする。なぜ：読みにくいから。終わりの形：iPhone で読める"
+        self.assertEqual(self.post("main", {"text": "文字小さい", "key": "key-rq-0001"}).status_code, 200)
+        d = self.client.get("/ruka-console/api/chats/main", headers=H).json()
+        pr = [p for p in d["proposals"] if p["kind"] == "作業の依頼案"]
+        self.assertEqual(len(pr), 1)
+        r = self.client.post("/ruka-console/api/chats/main/requests", json={"seq": pr[0]["seq"], "index": 0}, headers=SAY_H)
+        self.assertEqual(r.status_code, 200)
+        rows = (self.tmp / "console" / "requests.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(rows), 1)
+        self.assertIn("文字を大きく", json.loads(rows[0])["text"])
+        again = self.client.post("/ruka-console/api/chats/main/requests", json={"seq": pr[0]["seq"], "index": 0}, headers=SAY_H)
+        self.assertTrue(again.json().get("already"))                                  # 二重に入れない
+        self.assertEqual(self.client.post("/ruka-console/api/chats/main/requests", json={"seq": 999, "index": 0}, headers=SAY_H).status_code, 404)
+        d = self.client.get("/ruka-console/api/chats/main", headers=H).json()
+        self.assertEqual(d["handed"], [[pr[0]["seq"], 0]])

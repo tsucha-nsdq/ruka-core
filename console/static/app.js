@@ -39,6 +39,24 @@ function shellBar(d) {
   bar.appendChild(lab);
   if (d.history_label) lab.textContent = "履歴の機密度：" + d.history_label.sensitivity + "（#" + d.history_label.covers_until + " まで確かめた）";
   const sid = d.id;
+  const topicRow = el("div", "shells");
+  bar.appendChild(topicRow);
+  get("/ruka-console/api/chats/" + encodeURIComponent(sid) + "/topics").then(tps => {
+    if (current !== sid || !tps.length) return;
+    topicRow.appendChild(el("span", "meta", "話題の資料："));
+    [{ name: "", current: !d.topic }].concat(tps).forEach(t => {
+      const b = el("button", "shell" + (t.current ? " current" : ""), t.name || "なし");
+      b.type = "button";
+      b.disabled = t.current;
+      b.onclick = async () => {
+        if (!confirm(t.name ? "次の発言から「" + t.name + "」の現在地と計画などを付けて話す？（資料は今のシェルに送られる）" : "話題の資料を外す？")) return;
+        const res = await postJSON("/ruka-console/api/chats/" + encodeURIComponent(sid) + "/topic", { topic: t.name });
+        sayStatus(res.r.ok ? (t.name ? "話題を「" + t.name + "」にした" : "話題の資料を外した") : (res.j.message || "替えられなかった（" + res.r.status + "）"));
+        renderDetail(false);
+      };
+      topicRow.appendChild(b);
+    });
+  }).catch(() => {});
   get("/ruka-console/api/chats/" + encodeURIComponent(sid) + "/targets").then(ts => {
     if (current !== sid) return;
     let needLabel = false;
@@ -432,10 +450,27 @@ async function renderDetail(toEnd) {
       }
       detail.appendChild(strip);
       detail.appendChild(el("p", "meta", d.drafts));
+      const handed = new Set((d.handed || []).map(x => x[0] + ":" + x[1]));
+      const perSeq = {};
       (d.proposals || []).forEach(pr => {
         const box = el("div", "proposal");
-        box.appendChild(el("h3", "", "案（未決定）" + (pr.time ? "  " + pr.time : "")));
+        const idx = pr.seq == null ? -1 : (perSeq[pr.seq] = (perSeq[pr.seq] === undefined ? 0 : perSeq[pr.seq] + 1));
+        box.appendChild(el("h3", "", (pr.kind === "作業の依頼案" ? "作業の依頼案" : "案") + "（未決定）" + (pr.time ? "  " + pr.time : "")));
         box.appendChild(el("pre", "", pr.text));
+        if (currentIsMain && pr.kind === "作業の依頼案" && idx >= 0) {
+          if (handed.has(pr.seq + ":" + idx)) box.appendChild(el("div", "meta", "作業のるかに渡した"));
+          else {
+            const b = el("button", "label-btn", "作業のるかに渡す");
+            b.type = "button";
+            b.onclick = async () => {
+              if (!confirm("この依頼を作業のるかに渡す？（依頼の箱に入る。作業のるかは、つーちゃに「依頼見て」と言われたら見る）")) return;
+              const res = await postJSON("/ruka-console/api/chats/" + encodeURIComponent(d.id) + "/requests", { seq: pr.seq, index: idx });
+              sayStatus(res.r.ok ? "依頼の箱に入れた" : (res.j.message || "渡せなかった（" + res.r.status + "）"));
+              renderDetail(false);
+            };
+            box.appendChild(b);
+          }
+        }
         detail.appendChild(box);
       });
       if (d.summary) detail.appendChild(block("承認済みの要約（#" + d.summary.covers_from + "〜#" + d.summary.covers_until + "・" + d.summary.approved_by + "）", d.summary.text));

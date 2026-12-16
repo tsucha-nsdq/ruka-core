@@ -146,6 +146,14 @@ class ChatTest(NoOutsideTestCase):
         chat.switch("s2", "mock-keigo")
         self.assertIsNone(chat.send_check("s2", "mock-keigo"))
 
+    def test_main_hub_name_guard(self):
+        for bad in ("", "../x", "a/b", ".hidden"):
+            with self.assertRaises(chat.ChatError):
+                chat.main_hub(bad)
+        chat.new_session("s1")
+        with self.assertRaises(chat.ChatError):
+            chat.set_topic("s1", None)                                            # 本線の会話だけ
+
     def test_context_trim_records_dropped(self):
         sys_len = len(context.build("work", "T2", "eval").body)
         chat.new_session("s1", max_context=0)            # 上限を後で決める
