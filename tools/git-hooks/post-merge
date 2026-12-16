@@ -1,0 +1,8 @@
+#!/bin/sh
+# main にまとめたら、公開の写し（/Users/Shared/ruka-src/ruka-core。本線のシェルが読むだけで見る）を新しくする。
+# 写しが無い・更新に失敗しても、まとめ自体は止めない（2026-12-17）
+[ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" = "main" ] || exit 0
+M=/Users/Shared/ruka-src/ruka-core
+[ -d "$M/.git" ] || exit 0
+git -C "$M" pull -q --ff-only origin main >/dev/null 2>&1 || echo "post-merge: 公開の写しを新しくできなかった（$M）" >&2
+exit 0

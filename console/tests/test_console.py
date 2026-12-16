@@ -1140,7 +1140,7 @@ class MainFoldTest(MainLineTest):
             self.assertEqual(self.post("main", {"text": f"話その{i}" + "あ" * 30, "key": f"key-fold-{i:04d}"}).status_code, 200)
         info = chat.load_session("main")
         from ruka_core import context as rctx
-        sys_len = len(rctx.build("work", "T2", None).body) + len(chat.MAIN_WORK_RULE) + 2
+        sys_len = len(rctx.build("work", "T2", None).body) + len(chat.MAIN_WORK_RULE) + len(chat.MAIN_SOURCE_NOTE) + 4
         info["max_context_chars"] = len(chat.render_history(chat.read_messages("main"))) + sys_len + 10   # 上限を当てる
         chat._write_json(chat.session_dir("main") / "session.json", info)
         r = self.post("main", {"text": "まだ続く" + "い" * 30, "key": "key-fold-9999"})
