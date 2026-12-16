@@ -1,0 +1,8 @@
+#!/bin/sh
+# 公開リポジトリ（tsucha-nsdq/ruka-core）のコミットに、AI が書いた印を入れない（2026-12-17 つーちゃ：
+# 「あくまで僕が作った延長にしておきたい」）。Co-Authored-By・Generated with の行があれば止める。
+if grep -qiE '^[[:space:]]*(co-authored-by:|(🤖[[:space:]]*)?generated with \[)' "$1"; then
+  echo "commit-msg: コミットのメッセージに Co-Authored-By・Generated with の行がある。消してからコミットする" >&2
+  exit 1
+fi
+exit 0
