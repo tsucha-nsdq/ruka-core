@@ -332,7 +332,8 @@ def chat_detail(sid: str):
             "drafts": f"下書き {n_drafts} 件",
             "kind": info.get("kind"),
             "topic": info.get("topic") if info.get("kind") == "main" else None,
-            "handed": sorted([list(x) for x in _handed(sid)]) if info.get("kind") == "main" else [],
+            "handed": sorted([[r.get("seq"), r.get("index"), r.get("no") or ""] for r in _handed_rows(sid)],
+                             key=lambda x: (x[0] or 0, x[1] or 0)) if info.get("kind") == "main" else [],
             "has_memory": bool(info.get("kind") == "main" and info.get("memory_store")
                                and chat.real_store(Path(info["memory_store"])) is not None),
             "trial": info.get("trial"),
@@ -803,17 +804,50 @@ async def main_topic(sid: str, request: Request):
     return {"ok": True, "topic": name or None}
 
 
-def _handed(sid: str) -> set:
+def _handed_rows(sid: str) -> list:
     p = chat.session_dir(sid) / "handed.jsonl"
-    out = set()
+    out = []
     if p.exists():
         for line in p.read_text(encoding="utf-8").splitlines():
             try:
                 r = json.loads(line)
-                out.add((r.get("seq"), r.get("index")))
             except ValueError:
                 continue
+            if isinstance(r, dict):
+                out.append(r)
     return out
+
+
+def _handed(sid: str) -> set:
+    return {(r.get("seq"), r.get("index")) for r in _handed_rows(sid)}
+
+
+# 会話の中で、つーちゃが作業のるかに頼むと明示した言い方（つーちゃ本人の発言だけを見る）
+EXPLICIT_REQUEST_RE = re.compile(r"作業のるかに.{0,12}(頼|依頼|渡|お願い)|(依頼|頼み)(して|を出して|を発行|出して|しといて|しておいて|お願い)|発行して")
+
+
+def _hand_request(sid: str, seq: int, idx: int, text: str, by: str) -> str | None:
+    """依頼の箱に入れて、依頼の番号（依頼-0001…）を返す。もう渡したものは None（二重に入れない）。"""
+    box = console_state() / "requests.jsonl"
+    fd = os.open(box, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if (seq, idx) in _handed(sid):
+            return None
+        n = sum(1 for line in Path(box).read_text(encoding="utf-8").splitlines() if line.strip())
+        no = f"依頼-{n + 1:04d}"
+        row = {"no": no, "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "sid": sid, "seq": seq, "index": idx,
+               "text": text, "by": by, "status": "渡した"}
+        line = json.dumps(row, ensure_ascii=False) + "\n"
+        os.lseek(fd, 0, os.SEEK_END)
+        os.write(fd, line.encode("utf-8"))
+        hfd = os.open(chat.session_dir(sid) / "handed.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(hfd, "a", encoding="utf-8") as f:
+            f.write(line)
+        os.chmod(box, 0o600)
+        return no
+    finally:
+        os.close(fd)
 
 
 @app.post(PREFIX + "/api/chats/{sid}/requests")
@@ -835,14 +869,8 @@ async def main_request(sid: str, request: Request):
         raise HTTPException(404)
     if (seq, idx) in _handed(sid):
         return {"ok": True, "already": True}
-    row = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "sid": sid, "seq": seq, "index": idx,
-           "text": props[idx].get("text", ""), "by": "つーちゃ（Console）", "status": "渡した"}
-    for path in (console_state() / "requests.jsonl", chat.session_dir(sid) / "handed.jsonl"):
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
-        os.chmod(path, 0o600)
-    return {"ok": True}
+    no = _hand_request(sid, seq, idx, props[idx].get("text", ""), "つーちゃ（Console）")
+    return {"ok": True, "no": no}
 
 
 # ---- 本線の会話：記憶（候補を見る・承認する・捨てる・訂正する・取り消す）。正式にするのは人だけ ----
@@ -1094,4 +1122,21 @@ def _call_model(sid: str, text: str, key: str, digest: str, name: str):
         _record(sid, {**base, "status": "不明", "seq": None, "detail": _safe_detail(e)})
         return _unknown()
     _record(sid, {**base, "status": "完了", "seq": reply["seq"]})
-    return _result(sid, {"status": "完了", "seq": reply["seq"]})
+    handed = []
+    try:
+        kind = chat.load_session(sid).get("kind")
+    except (chat.ChatError, OSError, ValueError):
+        kind = None
+    if kind == "main" and EXPLICIT_REQUEST_RE.search(text):   # つーちゃ本人の発言で明示的に頼んだときだけ（返事・資料だけでは渡さない）
+        props = [p for p in _proposals(chat.session_dir(sid) / "proposals.jsonl") if p.get("seq") == reply["seq"]]
+        for i, p in enumerate(props):
+            if p.get("kind") == "作業の依頼案":
+                no = _hand_request(sid, reply["seq"], i, p.get("text", ""), "つーちゃ（会話で依頼）")
+                if no:
+                    handed.append(no)
+    res = _result(sid, {"status": "完了", "seq": reply["seq"]})
+    if handed and res.status_code == 200:
+        body = json.loads(res.body)
+        body["handed"] = handed
+        return JSONResponse(body)
+    return res
