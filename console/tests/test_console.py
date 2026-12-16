@@ -1315,3 +1315,18 @@ class MainTopicRequestTest(MainLineTest):
         a["main_projects_exclude"] = []
         (self.tmp / "console" / "allow.json").write_text(json.dumps(a), encoding="utf-8")
         self.assertEqual(sorted(console_app.main_projects()), sorted(["テスト PJ", "もう一つ"]))   # 隠し・docs の無いものは入らない
+
+
+
+class ExplicitRequestTest(unittest.TestCase):
+    """自動で依頼の箱に入れる言い方（つーちゃ本人の発言だけ）。相談・打ち消し・引用では入れない。"""
+
+    def test_cases(self):
+        yes = ["それ作業のるかに頼んで", "依頼して", "発行して", "これ実装してほしい", "ここ直してほしい", "改修してくれる？",
+               "ログイン画面作ってほしいな", "対応お願い", "調べてもらえる？", "修正よろしく"]
+        no = ["実装してほしい機能について相談したい", "まだ頼まないで", "依頼しなくていいよ", "直さなくていい",
+              "「直してほしい」みたいな言い方を判定したい", "ちらつき気になるね", "依頼見て", "どう思う？", "それはいらない"]
+        for t in yes:
+            self.assertTrue(console_app.explicit_request(t), t)
+        for t in no:
+            self.assertFalse(console_app.explicit_request(t), t)
