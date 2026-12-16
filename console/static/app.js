@@ -30,7 +30,7 @@ async function postJSON(path, body) {
 }
 
 // ---- 本線の会話：シェルを替える・履歴の機密度を確かめる（替えても話は同じ会話の続き） ----
-function shellBar(d) {
+function shellBar(d, extra) {
   const bar = el("div", "shellbar");
   bar.appendChild(el("span", "meta", "今のシェル：" + (d.shell || d.target)));
   const row = el("div", "shells");
@@ -41,7 +41,7 @@ function shellBar(d) {
   const sid = d.id;
   const topicRow = el("div", "shells");
   bar.appendChild(topicRow);
-  get("/ruka-console/api/chats/" + encodeURIComponent(sid) + "/topics").then(tps => {
+  Promise.resolve((extra && extra.tps) || []).then(tps => {
     if (current !== sid || !tps.length) return;
     topicRow.appendChild(el("span", "meta", "話題の資料："));
     [{ name: "", current: !d.topic }].concat(tps).forEach(t => {
@@ -57,7 +57,7 @@ function shellBar(d) {
       topicRow.appendChild(b);
     });
   }).catch(() => {});
-  get("/ruka-console/api/chats/" + encodeURIComponent(sid) + "/targets").then(ts => {
+  Promise.resolve((extra && extra.ts) || []).then(ts => {
     if (current !== sid) return;
     let needLabel = false;
     ts.forEach(t => {
@@ -93,7 +93,7 @@ function shellBar(d) {
 // ---- 本線の会話：記憶。るかが出した候補を、つーちゃが覚える（S0・S1）・捨てる。正式な記憶は訂正・取り消しができる ----
 const memOpen = {};
 const KIND_JA = { fact: "事実", episode: "経験", rule: "約束" };
-function memoryPanel(sid) {
+function memoryPanel(sid, mem) {
   const box = el("details", "mem");
   box.open = !!memOpen[sid];
   box.addEventListener("toggle", () => { memOpen[sid] = box.open; });
@@ -107,7 +107,7 @@ function memoryPanel(sid) {
     sayStatus(res.r.ok ? okMsg : (res.j.message || "できなかった（" + res.r.status + "）"));
     renderDetail(false);
   };
-  get(api).then(m => {
+  (mem ? Promise.resolve(mem) : get(api)).then(m => {
     if (current !== sid) return;
     sum.textContent = "記憶（候補 " + m.candidates.length + "・覚えている " + m.memories.length + "）";
     if (m.candidates.length) body.appendChild(el("h3", "", "候補（まだ覚えていない。どのシェルにも渡らない）"));
@@ -150,6 +150,7 @@ function switchMark(s) {
 // 端末の合言葉が無い・失効（401）。画面のほかの部分は空にして、登録のしかたを出す
 function showUnregistered() {
   const d = document.getElementById("detail");
+  d.dataset.key = "";
   clear(d);
   clear(document.getElementById("list"));
   document.getElementById("compose").hidden = true;
@@ -364,6 +365,7 @@ async function renderList() {
   const v = view;
   document.body.dataset.view = view;
   try {
+    if (view === "project" || view === "status") detail.dataset.key = "";   // 会話の画面ではなくなる
     if (view === "project") {
       clear(list);
       await renderProject();
@@ -398,6 +400,13 @@ async function renderList() {
     }
     const rows = await get(view === "chats" ? "/ruka-console/api/chats" : "/ruka-console/api/council");
     if (view !== v) return;                                      // 取得のあいだにタブが替わったら捨てる
+    const cur = current || (view === "chats" && rows.length ? rows[0].id : null);   // まだ決まっていなければ、あとで選ぶ会話
+    const lsig = JSON.stringify([view, cur, pickerOpen, rows]);
+    if (lsig === lastListSig) {                                  // 一覧が前と同じなら、一覧には触らない（ちらつかせない）
+      if (current) renderDetail();
+      return;
+    }
+    lastListSig = lsig;
     clear(list);
     if (!rows.length) list.appendChild(el("p", "empty", "見せるものはありません（許可リストが空）"));
     rows.forEach(r => {
@@ -426,14 +435,38 @@ async function renderList() {
   }
 }
 
+// 15 秒ごとの取り直し（toEnd を渡さない呼び方）では、中身が前と同じなら画面に触らない（ちらつかせない）。
+// 変わったときも、読んでいる位置を保つ（いちばん下にいたら下のまま）。文字を選んでいる間は、その回は描き直さない
+const lastSig = {};
+let lastListSig = null;
 async function renderDetail(toEnd) {
+  const periodic = toEnd === undefined;
   const detail = document.getElementById("detail");
   updateCompose();
   if (view === "status" || view === "project" || !current) return;
   const sid = current, v = view;                                  // 取得を始めたときの会話・タブ。切り替えたあとに届いた応答は捨てる
   try {
     const d = await get((v === "chats" ? "/ruka-console/api/chats/" : "/ruka-console/api/council/") + encodeURIComponent(sid));
+    let extra = {};
+    if (v === "chats" && d.kind === "main") {                       // シェル・話題・記憶も先に取ってから、一度に描く（あとから差し込まない）
+      const base = "/ruka-console/api/chats/" + encodeURIComponent(sid);
+      const [ts, tps, mem] = await Promise.all([get(base + "/targets").catch(() => null), get(base + "/topics").catch(() => null),
+        d.has_memory ? get(base + "/memory").catch(() => null) : Promise.resolve(null)]);
+      extra = { ts: ts, tps: tps, mem: mem };
+    }
     if (current !== sid || view !== v) return;
+    const sig = JSON.stringify([d, extra, sentView[sid] || null, pendings[sid] || null]);
+    const key = v + ":" + sid;
+    if (periodic) {
+      if (lastSig[key] === sig && detail.dataset.key === key) return;     // 同じ会話が同じ中身で出ている
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && detail.contains(sel.anchorNode)) return;   // 文字を選んでいる。次の回に回す
+    }
+    lastSig[key] = sig;
+    const sameView = detail.dataset.key === key;
+    detail.dataset.key = key;
+    const atBottom = detail.scrollHeight - detail.scrollTop - detail.clientHeight < 40;
+    const keepTop = detail.scrollTop;
     clear(detail);
     detail.appendChild(el("h2", "", d.id));
     if (view === "chats") {
@@ -450,7 +483,7 @@ async function renderDetail(toEnd) {
       }
       detail.appendChild(strip);
       detail.appendChild(el("p", "meta", d.drafts));
-      const handed = new Set((d.handed || []).map(x => x[0] + ":" + x[1]));
+      const handed = new Map((d.handed || []).map(x => [x[0] + ":" + x[1], x[2] || ""]));
       const perSeq = {};
       (d.proposals || []).forEach(pr => {
         const box = el("div", "proposal");
@@ -458,14 +491,14 @@ async function renderDetail(toEnd) {
         box.appendChild(el("h3", "", (pr.kind === "作業の依頼案" ? "作業の依頼案" : "案") + "（未決定）" + (pr.time ? "  " + pr.time : "")));
         box.appendChild(el("pre", "", pr.text));
         if (currentIsMain && pr.kind === "作業の依頼案" && idx >= 0) {
-          if (handed.has(pr.seq + ":" + idx)) box.appendChild(el("div", "meta", "作業のるかに渡した"));
+          if (handed.has(pr.seq + ":" + idx)) box.appendChild(el("div", "meta", (handed.get(pr.seq + ":" + idx) || "依頼") + " として作業のるかに渡した"));
           else {
             const b = el("button", "label-btn", "作業のるかに渡す");
             b.type = "button";
             b.onclick = async () => {
               if (!confirm("この依頼を作業のるかに渡す？（依頼の箱に入る。作業のるかは、つーちゃに「依頼見て」と言われたら見る）")) return;
               const res = await postJSON("/ruka-console/api/chats/" + encodeURIComponent(d.id) + "/requests", { seq: pr.seq, index: idx });
-              sayStatus(res.r.ok ? "依頼の箱に入れた" : (res.j.message || "渡せなかった（" + res.r.status + "）"));
+              sayStatus(res.r.ok ? ((res.j.no || "依頼") + " として依頼の箱に入れた") : (res.j.message || "渡せなかった（" + res.r.status + "）"));
               renderDetail(false);
             };
             box.appendChild(b);
@@ -474,8 +507,8 @@ async function renderDetail(toEnd) {
         detail.appendChild(box);
       });
       if (d.summary) detail.appendChild(block("承認済みの要約（#" + d.summary.covers_from + "〜#" + d.summary.covers_until + "・" + d.summary.approved_by + "）", d.summary.text));
-      if (currentIsMain) detail.appendChild(shellBar(d));
-      if (currentIsMain && d.has_memory) detail.appendChild(memoryPanel(d.id));
+      if (currentIsMain) detail.appendChild(shellBar(d, extra));
+      if (currentIsMain && d.has_memory) detail.appendChild(memoryPanel(d.id, extra.mem));
       const sw = (d.switches || []).slice();
       d.messages_list.forEach(m => {
         while (sw.length && m.seq > sw[0].after_seq) detail.appendChild(switchMark(sw.shift()));
@@ -483,6 +516,7 @@ async function renderDetail(toEnd) {
       });
       sw.forEach(s => detail.appendChild(switchMark(s)));
       syncBubble(toEnd);
+      if (!toEnd && sameView) detail.scrollTop = atBottom ? detail.scrollHeight : keepTop;   // 同じ会話の描き直しは、読んでいた位置を保つ
     } else {
       detail.appendChild(el("p", "note", "承認は Suzune で（この画面からはできません）"));
       detail.appendChild(block("問い", d.question));
@@ -495,6 +529,7 @@ async function renderDetail(toEnd) {
       Object.keys(d.answers).forEach(rd =>
         Object.keys(d.answers[rd]).forEach(who => more.appendChild(block(rd + " " + who, d.answers[rd][who]))));
       detail.appendChild(details("詳細（上限・議事録・各回の答え）", more));
+      if (sameView) detail.scrollTop = keepTop;
     }
   } catch (e) {
     if (current !== sid || view !== v || e.message === "401") return;
@@ -614,7 +649,7 @@ async function handleResult(p, r, j, fromInquiry) {
     if (live) dropPending(p);
     delete sentView[p.sid];
     settled = true;
-    sayStatus("返事が来た");
+    sayStatus("返事が来た" + (j.handed && j.handed.length ? "。" + j.handed.join("・") + " として作業のるかに渡した" : ""));
     await renderDetail(true);
   } else if (j.status === "不明") {
     setSent(p, "unknown");

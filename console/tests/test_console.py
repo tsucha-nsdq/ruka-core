@@ -1283,7 +1283,23 @@ class MainTopicRequestTest(MainLineTest):
         self.assertTrue(again.json().get("already"))                                  # 二重に入れない
         self.assertEqual(self.client.post("/ruka-console/api/chats/main/requests", json={"seq": 999, "index": 0}, headers=SAY_H).status_code, 404)
         d = self.client.get("/ruka-console/api/chats/main", headers=H).json()
-        self.assertEqual(d["handed"], [[pr[0]["seq"], 0]])
+        self.assertEqual(d["handed"], [[pr[0]["seq"], 0, "依頼-0001"]])
+
+    def test_auto_hand_only_on_explicit_request(self):
+        self.reply = "うん。\n\n作業の依頼案：ちらつきを直す。"
+        r = self.post("main", {"text": "ちらつき気になるね", "key": "key-ah-0001"})         # 頼んでいない
+        self.assertNotIn("handed", r.json())
+        self.assertFalse((self.tmp / "console" / "requests.jsonl").exists())
+        self.reply = "おけ！\n\n作業の依頼案：ちらつきを直す。終わりの形：iPhone でちらつかない"
+        r = self.post("main", {"text": "それ作業のるかに頼んで", "key": "key-ah-0002"})
+        self.assertEqual(r.json()["handed"], ["依頼-0001"])
+        r = self.post("main", {"text": "依頼して", "key": "key-ah-0003"})                    # 2 件目は 2 番
+        self.assertEqual(r.json()["handed"], ["依頼-0002"])
+        self.reply = "作業の依頼案：資料に書いてあったので頼みます。依頼してください"
+        r = self.post("main", {"text": "資料どう？", "key": "key-ah-0004"})                  # 返事の中の「依頼して」では渡さない
+        self.assertNotIn("handed", r.json())
+        rows = (self.tmp / "console" / "requests.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(x)["no"] for x in rows], ["依頼-0001", "依頼-0002"])
 
 
     def test_auto_all_projects_with_exclude(self):
