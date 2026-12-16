@@ -745,14 +745,34 @@ async def main_summary_approve(sid: str, request: Request):
 
 # ---- 本線の会話：話題（プロジェクトの資料）・依頼の箱 ----
 
+def _ok_name(x) -> bool:
+    return isinstance(x, str) and bool(x) and "/" not in x and not x.startswith(".") and len(x) <= 60
+
+
 def main_projects() -> list:
-    """本線の会話で選べる話題（allow.json の main_projects。つーちゃが承認したハブの名前だけ）。"""
+    """本線の会話で選べる話題（allow.json の main_projects。つーちゃが承認したハブの名前だけ）。
+    "*" を入れると、13_MY_PROJECTS の下の docs のあるハブを自動で全部（main_projects_exclude の名前は除く。2026-12-17 つーちゃ）。"""
     try:
-        items = json.loads((console_state() / "allow.json").read_text(encoding="utf-8")).get("main_projects", [])
+        allow = json.loads((console_state() / "allow.json").read_text(encoding="utf-8"))
+        items = allow.get("main_projects", [])
+        exclude = allow.get("main_projects_exclude", [])
     except (OSError, ValueError, AttributeError):
         return []
-    return [x for x in items if isinstance(x, str) and x and "/" not in x and not x.startswith(".") and len(x) <= 60] \
-        if isinstance(items, list) else []
+    if not isinstance(items, list):
+        return []
+    exclude = {x for x in exclude if isinstance(x, str)} if isinstance(exclude, list) else set()
+    names = [x for x in items if _ok_name(x) and x != "*"]
+    if "*" in items:
+        try:
+            base = chat.main_hubs_base()
+            names += sorted(p.name for p in base.iterdir() if p.is_dir() and _ok_name(p.name) and (p / "docs").is_dir())
+        except OSError:
+            pass
+    out = []
+    for x in names:
+        if x not in exclude and x not in out:
+            out.append(x)
+    return out
 
 
 @app.get(PREFIX + "/api/chats/{sid}/topics")
