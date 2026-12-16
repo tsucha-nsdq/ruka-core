@@ -1284,3 +1284,18 @@ class MainTopicRequestTest(MainLineTest):
         self.assertEqual(self.client.post("/ruka-console/api/chats/main/requests", json={"seq": 999, "index": 0}, headers=SAY_H).status_code, 404)
         d = self.client.get("/ruka-console/api/chats/main", headers=H).json()
         self.assertEqual(d["handed"], [[pr[0]["seq"], 0]])
+
+
+    def test_auto_all_projects_with_exclude(self):
+        base = self.tmp / "hubs"
+        (base / "もう一つ" / "docs").mkdir(parents=True)
+        (base / ".hidden" / "docs").mkdir(parents=True)
+        (base / "docs なし").mkdir()
+        a = json.loads((self.tmp / "console" / "allow.json").read_text(encoding="utf-8"))
+        a["main_projects"] = ["*"]
+        a["main_projects_exclude"] = ["もう一つ"]
+        (self.tmp / "console" / "allow.json").write_text(json.dumps(a), encoding="utf-8")
+        self.assertEqual(console_app.main_projects(), ["テスト PJ"])
+        a["main_projects_exclude"] = []
+        (self.tmp / "console" / "allow.json").write_text(json.dumps(a), encoding="utf-8")
+        self.assertEqual(sorted(console_app.main_projects()), sorted(["テスト PJ", "もう一つ"]))   # 隠し・docs の無いものは入らない
