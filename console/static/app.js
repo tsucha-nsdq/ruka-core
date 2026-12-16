@@ -318,10 +318,23 @@ function renderMessage(m, current, sid) {
   box.appendChild(el("div", "who", m.speaker + (m.model ? "（" + m.model + "）" : "") + "  " + m.time));
   const panel = el("div", "cite-panel");
   if (m.model) {
-    box.appendChild(renderMarkdown(m.text, { onCite: (sids) => {
+    // 本線の会話：返事の中の「作業の依頼案：」の段落は、はじめは畳んでおく（読むのは会話。依頼の中身は開けば見える）
+    let body = m.text, req = "";
+    const at = currentIsMain ? m.text.search(/(^|\n)作業の依頼案\s*[:：]/) : -1;
+    if (at >= 0) { body = m.text.slice(0, at); req = m.text.slice(at).trim(); }
+    box.appendChild(renderMarkdown(body, { onCite: (sids) => {
       citeOpen[ck] = sids;
       fillCite(panel, sids, m, current);
     } }));
+    if (req) {
+      const k = "req:" + ck;
+      const det = el("details", "req-fold");
+      det.open = !!citeOpen[k];
+      det.addEventListener("toggle", () => { citeOpen[k] = det.open; });
+      det.appendChild(el("summary", "", "作業の依頼案（開く）"));
+      det.appendChild(el("pre", "", req));
+      box.appendChild(det);
+    }
   } else box.appendChild(el("pre", "", m.text));
   if (citeOpen[ck]) fillCite(panel, citeOpen[ck], m, current);
   box.appendChild(panel);

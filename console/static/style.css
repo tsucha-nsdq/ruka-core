@@ -116,3 +116,4 @@ body.plain { position: static; display: block; height: auto; overflow: auto; }
 @media (min-width: 761px) {
   .shellbar { position: sticky; top: -20px; z-index: 2; background: var(--bg); box-shadow: 0 6px 8px -6px rgba(0,0,0,.5); }
 }
+.req-fold { margin-top: 6px; } .req-fold summary { color: var(--dim); font-size: 12px; } .req-fold pre { font-size: 13px; color: var(--dim); }
