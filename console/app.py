@@ -822,8 +822,20 @@ def _handed(sid: str) -> set:
     return {(r.get("seq"), r.get("index")) for r in _handed_rows(sid)}
 
 
-# 会話の中で、つーちゃが作業のるかに頼むと明示した言い方（つーちゃ本人の発言だけを見る）
-EXPLICIT_REQUEST_RE = re.compile(r"作業のるかに.{0,12}(頼|依頼|渡|お願い)|(依頼|頼み)(して|を出して|を発行|出して|しといて|しておいて|お願い)|発行して")
+# 会話の中で、つーちゃが作業のるかに頼むと明示した言い方（つーちゃ本人の発言だけを見る。返事・資料は見ない）
+_QUOTE_RE = re.compile(r"「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"")
+_ASK_RE = re.compile(
+    r"作業のるかに.{0,12}(頼|依頼|渡|お願い)"
+    r"|(依頼|頼み)(して|を出して|を発行|出して|しといて|しておいて|お願い)|発行して"
+    r"|(実装し|修正し|改修し|対応し|追加し|調査し|調べ|直し|作っ|やっ)て(ほしい|欲しい|くれる|くれない|ください|もらえる|もらいたい)"
+    r"|(実装|修正|改修|対応)(を)?(お願い|よろしく)")
+_NOT_RE = re.compile(r"相談|(頼|依頼し|直さ|実装し|改修し)(ないで|なくて)|まだ(頼|依頼|実装|直|改修)|やめて|いらない|不要")
+
+
+def explicit_request(text: str) -> bool:
+    """つーちゃ本人の発言が、作業のるかへの明示的な依頼か。引用（「」など）の中は見ない。相談・打ち消しは依頼にしない。"""
+    t = _QUOTE_RE.sub("", text or "")
+    return bool(_ASK_RE.search(t)) and not _NOT_RE.search(t)
 
 
 def _hand_request(sid: str, seq: int, idx: int, text: str, by: str) -> str | None:
@@ -1127,7 +1139,7 @@ def _call_model(sid: str, text: str, key: str, digest: str, name: str):
         kind = chat.load_session(sid).get("kind")
     except (chat.ChatError, OSError, ValueError):
         kind = None
-    if kind == "main" and EXPLICIT_REQUEST_RE.search(text):   # つーちゃ本人の発言で明示的に頼んだときだけ（返事・資料だけでは渡さない）
+    if kind == "main" and explicit_request(text):   # つーちゃ本人の発言で明示的に頼んだときだけ（返事・資料だけでは渡さない）
         props = [p for p in _proposals(chat.session_dir(sid) / "proposals.jsonl") if p.get("seq") == reply["seq"]]
         for i, p in enumerate(props):
             if p.get("kind") == "作業の依頼案":

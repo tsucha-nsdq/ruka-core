@@ -488,21 +488,13 @@ async function renderDetail(toEnd) {
       (d.proposals || []).forEach(pr => {
         const box = el("div", "proposal");
         const idx = pr.seq == null ? -1 : (perSeq[pr.seq] = (perSeq[pr.seq] === undefined ? 0 : perSeq[pr.seq] + 1));
-        box.appendChild(el("h3", "", (pr.kind === "作業の依頼案" ? "作業の依頼案" : "案") + "（未決定）" + (pr.time ? "  " + pr.time : "")));
+        const mainReq = currentIsMain && pr.kind === "作業の依頼案";
+        box.appendChild(el("h3", "", (pr.kind === "作業の依頼案" ? "作業の依頼案" : "案") + (mainReq ? "" : "（未決定）") + (pr.time ? "  " + pr.time : "")));
         box.appendChild(el("pre", "", pr.text));
-        if (currentIsMain && pr.kind === "作業の依頼案" && idx >= 0) {
-          if (handed.has(pr.seq + ":" + idx)) box.appendChild(el("div", "meta", (handed.get(pr.seq + ":" + idx) || "依頼") + " として作業のるかに渡した"));
-          else {
-            const b = el("button", "label-btn", "作業のるかに渡す");
-            b.type = "button";
-            b.onclick = async () => {
-              if (!confirm("この依頼を作業のるかに渡す？（依頼の箱に入る。作業のるかは、つーちゃに「依頼見て」と言われたら見る）")) return;
-              const res = await postJSON("/ruka-console/api/chats/" + encodeURIComponent(d.id) + "/requests", { seq: pr.seq, index: idx });
-              sayStatus(res.r.ok ? ((res.j.no || "依頼") + " として依頼の箱に入れた") : (res.j.message || "渡せなかった（" + res.r.status + "）"));
-              renderDetail(false);
-            };
-            box.appendChild(b);
-          }
+        if (mainReq && idx >= 0) {                                  // 手で渡すボタンは置かない（会話で「頼んで」と言ったときに自動で渡る）
+          const no = handed.get(pr.seq + ":" + idx);
+          box.appendChild(el("div", "meta", no !== undefined ? (no || "依頼") + " として作業のるかに渡した"
+            : "まだ渡していない（頼むときは、会話で「作業のるかに頼んで」「直してほしい」などと言う）"));
         }
         detail.appendChild(box);
       });
@@ -633,9 +625,10 @@ function showUnknown() {
   const bar = document.getElementById("say-unknown");
   const p = view === "chats" && current ? pendings[current] : null;
   const on = !!(p && p.unknown);
-  bar.hidden = !on;
-  document.getElementById("say-unknown-text").textContent = on
-    ? "モデルを呼んだかどうか分からない（キー " + p.key + "）。会話の記録を確かめてから、必要なら送り直す" : "";
+  if (bar.hidden !== !on) bar.hidden = !on;                      // 変わるときだけ書く（15 秒ごとの取り直しで画面に触らない）
+  const t = on ? "モデルを呼んだかどうか分からない（キー " + p.key + "）。会話の記録を確かめてから、必要なら送り直す" : "";
+  const span = document.getElementById("say-unknown-text");
+  if (span.textContent !== t) span.textContent = t;
 }
 
 // 確定（完了・失敗）したら true を返す。それ以外（処理中・不明・通信の失敗・5xx・受付記録なし）は待ちを残す
@@ -776,6 +769,15 @@ async function sendSay() {
 document.getElementById("say-recheck").onclick = () => inquire(current ? pendings[current] : null);
 
 document.getElementById("say-send").onclick = sendSay;
+
+// Mac は ⌘＋Enter、Windows などは Ctrl＋Enter で送る。ふつうの Enter は改行。変換中・押しっぱなし・送信中は送らない
+document.getElementById("say-text").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || e.repeat) return;
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  if (!(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.altKey || e.shiftKey) return;
+  e.preventDefault();
+  if (!busy) sendSay();
+});
 
 // 本線の会話：ほかのシェルと話した部分の確かめが要ると止まったら、入力欄の上で確かめて、そのまま送り直す
 const NEEDS_LABEL = "ほかのシェルと話した部分の確かめが要る";
