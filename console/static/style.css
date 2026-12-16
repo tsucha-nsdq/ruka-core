@@ -111,3 +111,8 @@ body.plain { position: static; display: block; height: auto; overflow: auto; }
 .mem-item { border-top: 1px solid var(--line); padding: 6px 0; }
 .mem-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .mem-btns button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+
+/* 広い画面（Mac など）では、本線の会話のシェル・話題の操作を上に固定する（読むものだけスクロール）。iPhone は今のまま */
+@media (min-width: 761px) {
+  .shellbar { position: sticky; top: -20px; z-index: 2; background: var(--bg); box-shadow: 0 6px 8px -6px rgba(0,0,0,.5); }
+}

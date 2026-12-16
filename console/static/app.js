@@ -485,7 +485,7 @@ async function renderDetail(toEnd) {
       detail.appendChild(el("p", "meta", d.drafts));
       const handed = new Map((d.handed || []).map(x => [x[0] + ":" + x[1], x[2] || ""]));
       const perSeq = {};
-      (d.proposals || []).forEach(pr => {
+      (currentIsMain ? [] : (d.proposals || [])).forEach(pr => {   // 本線の会話には案の一覧を出さない（依頼は会話で頼むと自動で渡り、番号は送信の結果に出る）
         const box = el("div", "proposal");
         const idx = pr.seq == null ? -1 : (perSeq[pr.seq] = (perSeq[pr.seq] === undefined ? 0 : perSeq[pr.seq] + 1));
         const mainReq = currentIsMain && pr.kind === "作業の依頼案";
