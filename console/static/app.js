@@ -168,7 +168,7 @@ function syncViewport() {
   const vv = window.visualViewport;
   const root = document.documentElement.style;
   if (!vv) return;
-  root.setProperty("--vvh", vv.height + "px");
+  if (vv.height >= 120) root.setProperty("--vvh", vv.height + "px");   // 裏のタブ・閉じかけのときの 0 に近い高さは使わない
   root.setProperty("--vvt", vv.offsetTop + "px");
   if (document.activeElement && document.activeElement.id === "say-text") {
     document.getElementById("say-text").scrollIntoView({ block: "nearest" });
@@ -179,6 +179,8 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener("scroll", syncViewport);
 }
 window.addEventListener("resize", syncViewport);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) syncViewport(); });   // タブが表に出たら測り直す
+window.addEventListener("pageshow", syncViewport);
 syncViewport();
 
 function item(title, sub, onclick, active) {

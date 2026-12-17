@@ -14,7 +14,7 @@ nav button { display: block; width: 100%; text-align: left; background: none; bo
 nav button.active { background: #2a2340; color: var(--text); }
 /* 画面は 1 枚で、列ごとに別々にスクロールする（body は画面の高さに固定） */
 main { min-width: 0; display: grid; grid-template-columns: minmax(240px, 340px) 1fr; grid-template-rows: minmax(0, 1fr); min-height: 0; }
-body { display: grid; grid-template-columns: 200px 1fr; grid-template-rows: minmax(0, 1fr); height: 100vh; height: var(--vvh, 100dvh); overflow: hidden; }
+body { display: grid; grid-template-columns: 200px 1fr; grid-template-rows: minmax(0, 1fr); height: 100vh; height: 100dvh; overflow: hidden; }  /* 広い画面は見えている範囲の高さを使わない（裏のタブで 0 になって真っ白になった、12-18） */
 nav { overflow-y: auto; }
 #list { border-right: 1px solid var(--line); padding: 12px; overflow-y: auto; }
 body[data-view="status"] main, body[data-view="project"] main { grid-template-columns: 1fr; }  /* 一覧を隠すと詳細が最初の列に入るので、列は 1 つ */
@@ -71,7 +71,7 @@ details summary { color: var(--accent); cursor: pointer; font-size: 12px; }
 
 @media (max-width: 760px) {
   /* 上：会話（スクロール）／下：入力欄と送信ボタン（常に見える）／一番下：タブ。キーボードが出ると --vvh・--vvt が変わる */
-  body { position: fixed; left: 0; right: 0; top: var(--vvt, 0px); display: flex; flex-direction: column; overscroll-behavior: none; }
+  body { position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100dvh); display: flex; flex-direction: column; overscroll-behavior: none; }
   /* 横のスワイプで画面が左右にずれないように、横の動きは受け付けない（縦のスクロールと指での拡大はそのまま）。
      見えている範囲を横に追いかけると、スワイプのたびに震えた（12-15） */
   html, body, main, #right, #detail, #list, #compose { touch-action: pan-y pinch-zoom; overflow-x: hidden; }
