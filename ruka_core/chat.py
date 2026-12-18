@@ -448,8 +448,9 @@ def _say(session_id: str, text: str, target: str | None, send: bool, allow_drop:
     pack = None
     if proj:
         try:
-            pack = project.build_pack(Path(hub_path), source_ids=info.get("source_ids"),
-                                      **({"max_chars": MAIN_PACK_CHARS} if info.get("kind") == "main" else {}))
+            main_kw = ({"max_chars": MAIN_PACK_CHARS, "extras": project.topic_extras(Path(hub_path)), "stale_if_missing": False}
+                       if info.get("kind") == "main" else {})
+            pack = project.build_pack(Path(hub_path), source_ids=info.get("source_ids"), **main_kw)
         except project.ProjectPackError as e:
             raise ChatError(str(e), "pack_limit")
         hits = context.scan_secrets(pack["text"])

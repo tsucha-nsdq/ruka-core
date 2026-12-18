@@ -109,7 +109,25 @@ def _dates_of(fm: dict, real: Path, today: dt.date | None = None) -> tuple:
             mtime.strftime("%Y-%m-%dT%H:%M:%S"))
 
 
-def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS, source_ids: dict | None = None) -> dict:
+def topic_extras(hub: Path) -> list:
+    """本線の会話の話題で、ハブの作りに合わせて足す資料（あるものだけ。Ruka Core 以外は現在地と計画などが無いことが多い）。"""
+    hub = Path(hub)
+    out = []
+    for rel in ("_index.md", "TASKS.md", "docs/00_overview/START-HERE.md", "docs/README.md"):
+        if (hub / rel).is_file():
+            out.append(rel)
+    for d in ("docs/00_overview", "docs/80_knowledge"):
+        p = hub / d
+        if p.is_dir():
+            for f in sorted(p.glob("*.md")):
+                rel = f"{d}/{f.name}"
+                if rel not in out and rel not in (OVERVIEW, DECISIONS, OPEN_ITEMS):
+                    out.append(rel)
+    return out
+
+
+def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS, source_ids: dict | None = None,
+               extras: list | None = None, stale_if_missing: bool = True) -> dict:
     """入れる順：①現在地と計画（全文）③の最新 1 つ（必須）→ ②決定事項（新しい節から）→ ③Council の結論（新しいファイル順）
     → ④未解決事項（最新の 2 節）。上限に入りきらなくなったら、以降を全部落とす（落とす順は ④ → ③の古いもの → ②）。
     必須（①と③の最新 1 つ）だけで max_chars を超えるときは、切り詰めずに ProjectPackError（送らない）。
@@ -176,6 +194,9 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS, sourc
         return (d["updated"] if _day(d["updated"], today) else d["mtime"][:10], d["path"])
     cons.sort(key=newness, reverse=True)                             # ファイルの新しい順
     opn = load(OPEN_ITEMS, lambda t: list(reversed(split_sections(t, 2)))[:2])
+    if extras is not None:                                       # 足す資料があるときは、標準の資料が無いことを「外した」にしない
+        withheld[:] = [w for w in withheld if w.get("reason") != "存在しない"]
+    ext = [d for d in (load(rel, lambda t: [("", t.strip())]) for rel in (extras or [])) if d]
 
     # 入れる順（上限に入りきらなくなったら、それ以降を全部落とす）。ov と cons[0] は必ず残す
     order = []                                                    # (doc, chunk, 必須)
@@ -188,7 +209,9 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS, sourc
         order += [(d, c, False) for c in d["chunks"]]
     if opn:
         order += [(opn, c, False) for c in opn["chunks"]]
-    docs = [x for x in [ov, dec, *cons, opn] if x]
+    for d in ext:                                                 # 話題の足す資料（上限まで。入らなければ落とす）
+        order += [(d, c, False) for c in d["chunks"]]
+    docs = [x for x in [ov, dec, *cons, opn, *ext] if x]
 
     def assemble(keep: dict, ids_: dict) -> tuple:                # 実際に送る文字列を組む（見出し・番号・区切りを含む）
         sources, parts = [], []
@@ -228,7 +251,7 @@ def build_pack(hub: Path, *, now=None, max_chars: int = DEFAULT_MAX_CHARS, sourc
         dropped.append(f"{d['title']}#{c[0]}" if c[0] else d["title"])
     sources, text = assemble(keep, ids)
     ovs = next((s for s in sources if s["path"] == OVERVIEW), None)
-    stale = True                                    # 現在地と計画が読めない・確認日（verified）が無いときも「古い」扱い
+    stale = stale_if_missing or bool(ovs)            # 現在地と計画が読めない・確認日（verified）が無いときも「古い」扱い（本線の話題で無いハブは除く）
     if ovs and ovs["verified"]:
         stale = (now.date() - dt.date.fromisoformat(ovs["verified"])).days > STALE_DAYS
     return {"text": text, "sources": sources, "withheld": withheld, "dropped": dropped,
