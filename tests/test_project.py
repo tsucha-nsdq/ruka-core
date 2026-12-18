@@ -482,3 +482,24 @@ class MockUnknownTest(NoOutsideTestCase):
             with self.assertRaises(chat.ChatAfterCallError):
                 chat.say("u1", "やあ")
             self.assertEqual(chat.read_messages("u1"), [])
+
+
+class TopicExtrasTest(NoOutsideTestCase):
+    """本線の話題：Ruka Core と違う作りのハブでも、あるものを資料に入れる。現在地と計画が無いだけで「古い」と言わない。"""
+
+    def test_other_hub_layout(self):
+        hub = self.tmp / "hub"
+        (hub / "docs/00_overview").mkdir(parents=True)
+        (hub / "docs/80_knowledge").mkdir(parents=True)
+        (hub / "_index.md").write_text("---\ntitle: x\n---\n# 入口\nハブ\n", encoding="utf-8")
+        (hub / "docs/00_overview/START-HERE.md").write_text("# はじめに\nここから\n", encoding="utf-8")
+        (hub / "docs/80_knowledge/01_ハマりどころ.md").write_text("# ハマり\n気をつける\n", encoding="utf-8")
+        ex = project.topic_extras(hub)
+        self.assertEqual(ex, ["_index.md", "docs/00_overview/START-HERE.md", "docs/80_knowledge/01_ハマりどころ.md"])
+        p = project.build_pack(hub, extras=ex, stale_if_missing=False)
+        self.assertEqual([s["path"] for s in p["sources"]], ex)
+        self.assertFalse(p["stale"])
+        self.assertEqual(p["withheld"], [])                         # 標準の資料が無いことは「外した」にしない
+        p2 = project.build_pack(hub)                                 # 今までの呼び方（プロジェクトの相談）は変わらない
+        self.assertEqual(p2["sources"], [])
+        self.assertTrue(p2["stale"])
